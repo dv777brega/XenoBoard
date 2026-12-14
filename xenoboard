@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")"
+root="$PWD"
+export PATH="$HOME/.dotnet:$HOME/.local/bin:$PATH"
+export DOTNET_CLI_TELEMETRY_OPTOUT=1
+export XENO_DATA_DIR="${XENO_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/xenoboard}"
+export XENO_WORKSPACE="${XENO_WORKSPACE:-$root}"
+build() {
+  npm --prefix client ci --no-audit --no-fund
+  npm --prefix client run build
+  test -s client/dist/client/browser/index.html
+  rm -rf server/wwwroot
+  cp -R client/dist/client/browser server/wwwroot
+  dotnet build server/XenoBoard.csproj -c Release
+}
+case "${1:-start}" in
+  build) build; exit ;;
+  start) build ;;
+  serve) ;;
+  test) npm --prefix tests ci; npm --prefix tests test; exit ;;
+  *) echo 'Usage: ./xenoboard [start|build|serve|test]' >&2; exit 2 ;;
+esac
+cd server
+umask 077
+exec dotnet bin/Release/net10.0/XenoBoard.dll

@@ -1,0 +1,195 @@
+using XenoBoard.Data;
+using System.Diagnostics;
+using System.Security.Cryptography;
+using System.Text.Json;
+using System.Runtime.InteropServices;
+
+static class Platform
+{
+    static readonly string Home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+    static readonly string Workspace = Path.GetFullPath(Environment.GetEnvironmentVariable("XENO_WORKSPACE") ?? Directory.GetCurrentDirectory());
+    internal static string DefaultProject => Workspace;
+    static readonly Dictionary<string, (NewRun Request, DateTime Expiration, string Profiles)> Approvals = new();
+    static readonly Lock SampleLock = new();
+    static (long Total, long Idle) previous;
+    static double? lastCpu;
+    static long sampled;
+    record Model(string Id, string[] Efforts);
+
+    public static void Map(WebApplication app)
+    {
+        app.MapGet("/api/system", () =>
+        {
+            var (cpuPercent, ramUsedBytes, ramTotalBytes) = Resources();
+            return Results.Ok(new { cpuPercent, ramUsedBytes, ramTotalBytes, workspace = Workspace,
+                models = Models(), canPause = OperatingSystem.IsLinux() && File.Exists("/usr/bin/setsid") });
+        });
+        app.MapGet("/api/projects", async (string? path, CancellationToken token) =>
+        {
+            path = Canonical(string.IsNullOrEmpty(path) ? Workspace : path);
+            if (path == null) return Invalid("Choose an existing absolute directory.");
+            try
+            {
+                var directories = Directory.EnumerateDirectories(path)
+                    .Where(p => !Path.GetFileName(p).StartsWith('.'))
+                    .Order(StringComparer.OrdinalIgnoreCase).ToArray();
+                var git = await GitRoot(path, token);
+                return Results.Ok(new { path, parent = Directory.GetParent(path)?.FullName, directories, git });
+            }
+            catch (Exception e) when (e is UnauthorizedAccessException or IOException)
+            {
+                return Invalid("Cannot read this directory.");
+            }
+        });
+        app.MapPost("/api/approval", (NewRun input, BoardStore db) =>
+        {
+            if (!input.Writable || string.IsNullOrWhiteSpace(input.Prompt) || input.Prompt.Length > 8000
+                || string.IsNullOrWhiteSpace(input.AgentId)) return Invalid("Specify a writable task and agent.");
+            var (request, error) = Normalize(input);
+            if (error != null) return Invalid(error);
+            var approval = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
+            lock (Approvals)
+            {
+                foreach (var key in Approvals.Where(kv => kv.Value.Expiration <= DateTime.UtcNow).Select(kv => kv.Key).ToArray())
+                    Approvals.Remove(key);
+                if (Approvals.Count >= 128) return Invalid("Too many pending approvals. Wait two minutes.");
+                Approvals.Add(approval, (request, DateTime.UtcNow.AddMinutes(2), Snapshot(request, db)));
+            }
+            return Results.Ok(new { approval });
+        });
+    }
+
+    static string Snapshot(NewRun request, BoardStore db) => Convert.ToHexString(SHA256.HashData(
+        JsonSerializer.SerializeToUtf8Bytes(db.Agents().Where(a => request.AgentId == "xeno" || a.Id == request.AgentId))));
+
+    static IResult Invalid(string error) => Results.BadRequest(new { error });
+
+    public static (NewRun, string?) Validate(NewRun input, BoardStore db)
+    {
+        var (request, error) = Normalize(input);
+        if (error != null || !request.Writable) return (request, error);
+        lock (Approvals)
+        {
+            if (!Approvals.Remove(input.Approval ?? "", out var grant) || grant.Expiration <= DateTime.UtcNow
+                || grant.Request != request || grant.Profiles != Snapshot(request, db))
+                return (request, "Confirm workspace write access for this specific run.");
+        }
+        return (request, null);
+    }
+
+    static (NewRun, string?) Normalize(NewRun input)
+    {
+        var path = Canonical(string.IsNullOrEmpty(input.Project) ? Workspace : input.Project);
+        if (path == null) return (input, "Choose an existing absolute project directory.");
+        if (input.Writable && (path == "/" || path == Home))
+            return (input, "Select a specific project directory for write access.");
+        if (input.Isolate && !Directory.Exists(Path.Combine(path, ".git")) && !File.Exists(Path.Combine(path, ".git")))
+            return (input, "Isolation requires a Git project root with a commit.");
+        var model = input.Model ?? "";
+        var effort = input.Effort ?? "";
+        if (model != "" || effort != "")
+        {
+            var selected = Models().FirstOrDefault(m => m.Id == model);
+            if (selected == null || (effort != "" && !selected.Efforts.Contains(effort)))
+                return (input, "Select an available Codex model and reasoning effort.");
+        }
+        return (input with { Project = path, Approval = "", Model = model, Effort = effort }, null);
+    }
+
+    [DllImport("libc", SetLastError = true)]
+    static extern IntPtr realpath(string path, IntPtr buffer);
+
+    internal static string? Canonical(string path)
+    {
+        if (!Path.IsPathFullyQualified(path) || path.Any(char.IsControl) || !Directory.Exists(path)) return null;
+        if (!OperatingSystem.IsLinux()) return Path.GetFullPath(path);
+        var value = realpath(path, IntPtr.Zero);
+        try { return Marshal.PtrToStringUTF8(value); }
+        finally { Marshal.FreeHGlobal(value); }
+    }
+
+    static Model[] Models()
+    {
+        var dir = Environment.GetEnvironmentVariable("CODEX_HOME") ?? Path.Combine(Home, ".codex");
+        try
+        {
+            using var data = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(dir, "models_cache.json")));
+            return data.RootElement.GetProperty("models").EnumerateArray()
+                .Where(m => !m.TryGetProperty("visibility", out var visibility) || visibility.GetString() == "list")
+                .Select(m => new Model(m.GetProperty("slug").GetString()!,
+                    m.GetProperty("supported_reasoning_levels").EnumerateArray()
+                    .Select(e => e.GetProperty("effort").GetString()!).ToArray())).ToArray();
+        }
+        catch (Exception e) when (e is IOException or JsonException or UnauthorizedAccessException or InvalidOperationException or KeyNotFoundException)
+        {
+            return [];
+        }
+    }
+
+    static (double?, long?, long?) Resources()
+    {
+        if (!OperatingSystem.IsLinux()) return (null, null, null);
+        lock (SampleLock)
+        {
+            try
+            {
+                if (previous.Total == 0 || Environment.TickCount64 - sampled >= 500)
+                {
+                    var stats = File.ReadLines("/proc/stat").First().Split(' ', StringSplitOptions.RemoveEmptyEntries)
+                        .Skip(1).Take(8).Select(long.Parse).ToArray();
+                    var total = stats.Sum();
+                    var idle = stats[3] + stats[4];
+                    if (previous.Total > 0 && total > previous.Total)
+                        lastCpu = Math.Round(Math.Clamp(100d * (1 - (double)(idle - previous.Idle) / (total - previous.Total)), 0, 100), 1);
+                    previous = (total, idle);
+                    sampled = Environment.TickCount64;
+                }
+                var mem = File.ReadLines("/proc/meminfo").Take(3)
+                    .Select(line => long.Parse(line.Split(' ', StringSplitOptions.RemoveEmptyEntries)[1]) * 1024).ToArray();
+                return (lastCpu, mem[0] - mem[2], mem[0]);
+            }
+            catch (IOException) { return (null, null, null); }
+        }
+    }
+
+    internal static async Task<bool> GitRoot(string project, CancellationToken token)
+    {
+        if (!Directory.Exists(Path.Combine(project, ".git")) && !File.Exists(Path.Combine(project, ".git"))) return false;
+        try { return await Git(project, token, "rev-parse", "--verify", "HEAD^{commit}"); }
+        catch (System.ComponentModel.Win32Exception) { return false; }
+    }
+
+    public static async Task<string> Worktree(string project, string id, CancellationToken token)
+    {
+        if (!await GitRoot(project, token)) throw new InvalidOperationException("Git isolation requires a committed HEAD.");
+        var root = Environment.GetEnvironmentVariable("XENO_DATA_DIR") ?? Path.Combine(AppContext.BaseDirectory, "data");
+        var path = Path.GetFullPath(Path.Combine(root, "worktrees", id));
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        if (!await Git(project, token, "worktree", "add", "--detach", path, "HEAD"))
+            throw new InvalidOperationException("Could not create Git worktree.");
+        return path;
+    }
+
+    static async Task<bool> Git(string project, CancellationToken token, params string[] args)
+    {
+        var start = new ProcessStartInfo("git")
+        {
+            WorkingDirectory = project, UseShellExecute = false, RedirectStandardOutput = true,
+            RedirectStandardError = true, RedirectStandardInput = true
+        };
+        start.Environment["GIT_TERMINAL_PROMPT"] = "0";
+        foreach (var arg in new[] { "-c", "core.hooksPath=/dev/null" }.Concat(args)) start.ArgumentList.Add(arg);
+        using var process = Process.Start(start)!;
+        process.StandardInput.Close();
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(token);
+        limit.CancelAfter(TimeSpan.FromSeconds(60));
+        using var stop = limit.Token.Register(() =>
+        {
+            try { process.Kill(entireProcessTree: true); } catch (InvalidOperationException) { }
+        });
+        await Task.WhenAll(process.StandardOutput.BaseStream.CopyToAsync(Stream.Null),
+            process.StandardError.BaseStream.CopyToAsync(Stream.Null), process.WaitForExitAsync());
+        token.ThrowIfCancellationRequested();
+        return process.ExitCode == 0;
+    }
+}

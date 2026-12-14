@@ -1,0 +1,12 @@
+{
+  "name": "xenoboard-tests",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test api.test.mjs development.test.mjs",
+    "browser": "node --test browser.test.mjs"
+  },
+  "devDependencies": {
+    "playwright": "^1.66.0"
+  }
+}

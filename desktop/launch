@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+url=http://localhost:5180
+fail() {
+    kdialog --error "XenoBoard could not start. Check journalctl --user -u xenoboard and run ./xenoboard build in $PWD."
+    exit 1
+}
+if ! systemctl --user is-active --quiet xenoboard; then
+    systemd-run --user --collect --unit=xenoboard --working-directory="$PWD" "$PWD/xenoboard" serve || fail
+fi
+for attempt in {1..60}; do
+    if curl --noproxy '*' --max-time 2 -fs "$url/api/system" >/dev/null; then
+        if [[ ${1:-} == --check ]]; then exit 0; fi
+        exec xdg-open "$url"
+    fi
+    sleep 0.25
+done
+fail

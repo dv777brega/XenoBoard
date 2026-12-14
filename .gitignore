@@ -1,0 +1,10 @@
+**/node_modules/
+**/.angular/
+**/dist/
+**/bin/
+**/obj/
+server/wwwroot/
+.xeno/
+.env
+*.db*
+*.log

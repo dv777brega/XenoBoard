@@ -1,0 +1,82 @@
+import { execFileSync, spawn } from 'node:child_process'
+import { once } from 'node:events'
+import { existsSync } from 'node:fs'
+import { chmod, copyFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { createServer } from 'node:net'
+import { homedir, tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
+
+export async function until(check, timeout = 10000) {
+  const end = Date.now() + timeout
+  do {
+    const result = await check()
+    if (result) return result
+    await delay(80)
+  } while (Date.now() < end)
+  throw new Error('Timed out waiting for ' + check)
+}
+
+export async function startServer(t, { missingCLI = false } = {}) {
+  const root = await mkdtemp(join(tmpdir(), 'xenoboard-'))
+  const workspace = join(root, 'project folder')
+  await mkdir(join(workspace, 'src'), { recursive: true })
+  await writeFile(join(workspace, 'README.md'), 'Baseline')
+  const git = (...args) => execFileSync('git', args, {
+    cwd: workspace, env: { HOME: root, PATH: process.env.PATH, GIT_CONFIG_NOSYSTEM: '1' }
+  })
+  git('init', '-q')
+  git('add', 'README.md')
+  git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'baseline')
+  await mkdir(join(root, '.codex'))
+  await writeFile(join(root, '.codex', 'models_cache.json'), JSON.stringify({
+    models: [{slug: 'test', visibility: 'list', supported_reasoning_levels: [{effort: 'low'}]}]
+  }))
+  const fixture = join(root, 'codex.mjs')
+  await copyFile(new URL('./codex-fixture.mjs', import.meta.url), fixture)
+  await chmod(fixture, 0o700)
+  const socket = createServer()
+  socket.listen(0, '127.0.0.1')
+  await once(socket, 'listening')
+  const origin = 'http://127.0.0.1:' + socket.address().port
+  socket.close()
+  await once(socket, 'close')
+
+  const local = join(homedir(), '.dotnet', 'dotnet')
+  const dotnet = process.env.DOTNET || (existsSync(local) ? local : 'dotnet')
+  const config = process.env.CONFIGURATION || 'Release'
+  const server = new URL('../server/', import.meta.url)
+  const dll = 'bin/' + config + '/net10.0/XenoBoard.dll'
+  if (!existsSync(new URL(dll, server))) throw new Error('Build server first with dotnet build server -c ' + config)
+  let child
+  async function stop() {
+    if (child && child.exitCode === null && child.signalCode === null) {
+      const exited = once(child, 'exit')
+      child.kill()
+      const timer = setTimeout(() => child.kill('SIGKILL'), 5000)
+      try { await exited } finally { clearTimeout(timer) }
+    }
+  }
+  async function restart() {
+    await stop()
+    child = spawn(dotnet, [dll], {
+      cwd: server, stdio: ['ignore', 'pipe', 'pipe'],
+      // Keep fixture processes isolated from the developer's CLI credentials and configuration.
+      env: { HOME: root, PATH: dirname(process.execPath) + ':/usr/bin', LANG: 'C.UTF-8',
+        XENO_DATA_DIR: join(root, 'data'), XENO_WORKSPACE: workspace,
+        XENO_CODEX: missingCLI ? join(root, 'absent') : fixture, ASPNETCORE_URLS: origin }
+    })
+    let logs = ''
+    for (const stream of [child.stdout, child.stderr]) stream.on('data', chunk => logs += chunk)
+    await until(async () => {
+      if (child.exitCode !== null) throw new Error(logs)
+      return fetch(origin + '/api/dashboard').then(r => r.ok, () => false)
+    }).catch(error => { throw new Error(logs, {cause: error}) })
+  }
+  t.after(async () => {
+    await stop()
+    await rm(root, { recursive: true, force: true })
+  })
+  await restart()
+  return {origin, restart, workspace}
+}

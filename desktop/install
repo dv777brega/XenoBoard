@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+apps="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
+desktop="$(xdg-user-dir DESKTOP)"
+mkdir -p "$apps" "$desktop"
+file="$apps/xenoboard.desktop"
+cat > "$file" <<ENTRY
+[Desktop Entry]
+Type=Application
+Name=XenoBoard
+Comment=Manage local Codex agents and development projects
+Exec="$PWD/desktop/launch"
+Icon=$PWD/desktop/xenoboard.svg
+Terminal=false
+StartupNotify=false
+Categories=Development;
+Keywords=Codex;AI;Agents;
+ENTRY
+desktop-file-validate "$file"
+install -m 755 "$file" "$desktop/XenoBoard.desktop"
+kbuildsycoca6 --noincremental >/dev/null
