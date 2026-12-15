@@ -1,3 +1,4 @@
+@if(app.error&&!app.dialog&&app.tab==="Tasks"){<div role="alert" class="warn">{{app.error}} <button (click)="app.error=''">Dismiss</button></div>}
 @if(error&&!modal){<div role="alert" class="warn">{{error}} <button (click)="error=''">Dismiss</button></div>}
 @if(app.tab==='Review'){
   <x-review-page [app]="app" [messages]="store.messages" [project]="project" (changed)="load()"/>

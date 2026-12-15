@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { chromium } from 'playwright'
-import { startServer, until } from './server.mjs'
+import { setup, startServer, until } from './server.mjs'
 
 test('dashboard workflows', async t => {
   const browser = await chromium.launch()
@@ -216,4 +216,27 @@ test('project navigation keeps task cards, messages and memory across views', as
   await go('Tasks')
   await button('Inspect routing').waitFor()
   assert.deepEqual(errors, [])
+})
+
+test('workspace follows a session and exports its redacted transcript', async t => {
+  const browser = await chromium.launch()
+  t.after(() => browser.close())
+  const { origin, submit, workspace } = await setup(t)
+  const page = await browser.newPage({viewport: {width: 1440, height: 910}})
+  page.setDefaultTimeout(8000)
+  await page.goto(origin + '/#workspace')
+  await page.getByLabel('All projects').check()
+  await submit({agentId: 'architect', prompt: 'TEST_STREAM', project: workspace})
+  await page.locator('.history .item').filter({hasText: 'TEST_STREAM'}).click()
+  await page.getByText(/Final output/).first().waitFor()
+  await page.getByText(/fixture output/).first().waitFor()
+  await page.getByLabel('Fullscreen session').click()
+  await page.getByLabel('Search transcript').fill('Final')
+  await page.getByLabel('Exit fullscreen').click()
+  const download = page.waitForEvent('download')
+  await page.getByLabel('Export transcript').click()
+  const { readFile } = await import('node:fs/promises')
+  const transcript = await readFile(await (await download).path(), 'utf8')
+  assert.match(transcript, /Final output/)
+  assert.doesNotMatch(transcript, /privacyCheck|private reasoning/)
 })
