@@ -2,11 +2,20 @@ import { Component, ElementRef, ChangeDetectorRef, inject, ViewChild } from '@an
 import { bootstrapApplication } from '@angular/platform-browser';
 import { DatePipe, DecimalPipe } from '@angular/common';
 import { Orb } from './orb';
-import { SymbolIcon, Icon } from './icons';
+import { Providers } from './providers';
+import { Profile } from './profile';
+import { ProviderBrand, labelFor } from './provider-brand';
+import { SymbolIcon, Icon, avatar } from './icons';
 import { ProjectDirectory } from './directory';
 import { LiveOutput } from './output';
 import {
   Agent,
+  Provider,
+  Limits,
+  Review,
+  emptyAgent,
+  supports,
+  authLabel,
   Run,
   Dashboard,
   Execution,
@@ -19,10 +28,19 @@ import {
   usage,
 } from './models';
 
-const emptyAgent = () => ({ id: '', name: '', role: '', instructions: '', color: '#a78bfa' });
 @Component({
   selector: 'xeno-app',
-  imports: [SymbolIcon, DatePipe, DecimalPipe, Orb, ProjectDirectory, LiveOutput],
+  imports: [
+    Providers,
+    Profile,
+    ProviderBrand,
+    SymbolIcon,
+    DatePipe,
+    DecimalPipe,
+    Orb,
+    ProjectDirectory,
+    LiveOutput,
+  ],
   templateUrl: './app.html',
   host: {
     '(document:keydown.escape)': 'expanded=false; picker=false',
@@ -42,6 +60,7 @@ class App {
     { name: 'Overview', icon: 'LayoutDashboard' },
     { name: 'Agents', icon: 'Bot' },
     { name: 'Runs', icon: 'History' },
+    { name: 'Providers', icon: 'Server' },
   ];
   tab = 'Overview';
   dialog = '';
@@ -65,8 +84,145 @@ class App {
   config: Execution = { project: '', model: '', effort: '', isolate: false, writable: false };
   pending?: NewRun;
   restart = false;
+  providers: Provider[] = [];
+  providerFilter = '';
+  planner = 'codex';
+  catalogError = '';
+  checking = false;
+  testing = '';
+  testResult: Record<string, string> = {};
+  limits?: Limits;
+  editedLimits?: Limits;
+  note = '';
+  labelFor = labelFor;
+  auth = authLabel;
+  supports = supports;
+  sessionId = '';
+  dependsOn = '';
+  review?: Review;
+  get providerId() {
+    return this.selected === coordinator ? this.planner : this.selected?.provider || 'codex';
+  }
+  provider(id: string) {
+    return this.providers.find((p) => p.id === id);
+  }
+  get current() {
+    return this.provider(this.providerId);
+  }
+  get chosen() {
+    return this.provider(this.detailId);
+  }
+  get available() {
+    return this.current?.available ?? (this.providerId === 'codex' && this.data.codex.available);
+  }
+  get connectionName() {
+    return this.providerId === 'codex' ? 'Codex' : this.current?.name || labelFor(this.providerId);
+  }
+  get canWrite() {
+    return (
+      this.selected === coordinator ||
+      (this.selected?.access !== 'read-only' && supports(this.current, 'write'))
+    );
+  }
+  get filteredAgents() {
+    return this.agents.filter((a) => !this.providerFilter || a.provider === this.providerFilter);
+  }
+  get fleet() {
+    return this.data.runs.filter(active);
+  }
+  providerUsage(id: string) {
+    return usage(this.data.runs.filter((r) => r.provider === id));
+  }
+  get dependencies() {
+    return this.data.runs.filter(
+      (r) => r.project === this.project && (r.status === 'completed' || active(r)),
+    );
+  }
+  get timeline() {
+    return this.data.runs.filter((r) => r.dependsOn || r.parentId);
+  }
+  source(id: string) {
+    return this.data.runs.find((r) => r.id === id);
+  }
+  async loadProviders(refresh = false) {
+    if (this.checking) return;
+    this.checking = true;
+    try {
+      const [items, limits] = await Promise.all([
+        this.request('providers', undefined, 'GET'),
+        this.request('limits', undefined, 'GET'),
+      ]);
+      this.providers = refresh
+        ? await Promise.all(items.map((p: Provider) => this.request('providers/' + p.id + '/test', {})))
+        : items;
+      this.limits = limits;
+      this.catalogError = '';
+    } catch (e) {
+      this.catalogError = 'Provider status unavailable. Retry the connection.';
+    } finally {
+      this.checking = false;
+      this.cd.markForCheck();
+    }
+  }
+  async testProvider(id: string) {
+    if (this.testing) return;
+    this.testing = id;
+    try {
+      const p: Provider = await this.request('providers/' + id + '/test', {});
+      this.providers = this.providers.map((item) => (item.id === id ? p : item));
+      this.testResult[id] = 'Last check · ' + p.message;
+    } catch (e) {
+      this.testResult[id] = 'Could not check this provider.';
+    } finally {
+      this.testing = '';
+      this.cd.markForCheck();
+    }
+  }
+  async action(path: string, body?: unknown, method?: string) {
+    if (this.busy) return;
+    this.busy = true;
+    this.note = this.error = '';
+    const dialog = this.dialog,
+      id = this.detailId;
+    try {
+      const result = await this.request(path, body, method);
+      if (dialog !== this.dialog || id !== this.detailId) return;
+      if (path === 'limits') {
+        this.limits = result;
+        this.close();
+      } else if (path.endsWith('/review')) this.review = result;
+      else if (path.endsWith('/merge')) {
+        this.review = undefined;
+        this.note = 'Changes applied to the project. Review before committing.';
+      } else if (path.endsWith('/login'))
+        this.note = 'Complete the official sign-in in the terminal, then test the connection.';
+      else {
+        this.note = body
+          ? 'Key saved to the desktop keyring.'
+          : 'Saved key removed. Native sign-in is unchanged.';
+        delete this.testResult[id];
+        await this.loadProviders();
+      }
+      this.confirm = false;
+    } catch (e) {
+      if (dialog === this.dialog && id === this.detailId)
+        this.error = e instanceof Error ? e.message : 'Operation failed.';
+    } finally {
+      this.busy = false;
+      this.cd.markForCheck();
+    }
+  }
+  setLimit(l: Limits, id: string, value: string) {
+    if (value) l.providers[id] = +value;
+    else delete l.providers[id];
+  }
+  saveKey(field: HTMLInputElement) {
+    const key = field.value.trim();
+    field.value = '';
+    if (key) this.action('providers/' + this.detailId + '/connect', { key });
+  }
   get models() {
-    return this.system?.models ?? [];
+    return this.current?.models ?? (this.providerId === 'codex' ? this.system?.models : []) ?? [];
   }
   get efforts() {
     return this.models.find((m) => m.id === this.config.model)?.efforts ?? [];
@@ -89,6 +245,7 @@ class App {
     return usage(this.data.runs);
   }
   chooseProject(dir: Directory) {
+    this.sessionId = this.dependsOn = '';
     this.config.project = dir.path;
     this.config.isolate = false;
     this.config.writable = false;
@@ -131,6 +288,7 @@ class App {
     return this.data.runs.filter(
       (r) =>
         (!this.status || r.status === this.status) &&
+        (!this.providerFilter || r.provider === this.providerFilter) &&
         (r.prompt + ' ' + this.agent(r.agentId)?.name)
           .toLowerCase()
           .includes(this.query.toLowerCase().trim()),
@@ -160,6 +318,7 @@ class App {
       nexus: 'Cpu',
       sentinel: 'ShieldCheck',
     };
+    if (avatar(a?.avatar)) return avatar(a?.avatar)!;
     return a && Object.hasOwn(map, a.id) ? map[a.id] : 'Bot';
   }
   duration(r: Run) {
@@ -175,6 +334,10 @@ class App {
 
   constructor() {
     this.monitor();
+    this.loadProviders();
+    setInterval(() => {
+      if (!document.hidden && !this.testing && !this.busy) this.loadProviders();
+    }, 30000);
     const events = new EventSource('/api/events');
     let scheduled = false;
     const invalidate = () => {
@@ -237,6 +400,7 @@ class App {
     this.picker = false;
   }
   go(tab: string) {
+    this.providerFilter = '';
     this.tab = tab;
     this.query = this.status = this.error = '';
     this.expanded = false;
@@ -244,19 +408,25 @@ class App {
   }
   select(agent: Agent) {
     this.selectedId = agent.id;
+    this.sessionId = '';
+    this.continuing = false;
+    this.config.model = agent.model || '';
+    this.config.effort = agent.effort || '';
+    this.config.writable = false;
     this.picker = false;
     this.error = '';
     this.expanded = false;
   }
   focus() {
-    setTimeout(() =>
-      document.querySelector('textarea#prompt')?.scrollIntoView({ block: 'nearest' }),
-    );
+    setTimeout(() => document.querySelector('textarea#prompt')?.scrollIntoView({ block: 'nearest' }));
     setTimeout(() =>
       document.querySelector<HTMLTextAreaElement>('#prompt')?.focus({ preventScroll: true }),
     );
   }
   show(dialog: string, id = '') {
+    this.note = '';
+    this.review = undefined;
+    if (dialog === 'Execution limits' && this.limits) this.editedLimits = structuredClone(this.limits);
     this.dialog = dialog;
     this.detailId = id;
     this.error = '';
@@ -311,6 +481,7 @@ class App {
       if (path === 'runs') {
         if (!this.restart && this.prompt === this.pending?.prompt) this.prompt = '';
         this.pending = undefined;
+        if (!this.restart) this.sessionId = this.dependsOn = '';
         if (!this.restart) this.continuing = false;
         this.config.writable = false;
         this.show('Run details', result.id);
@@ -325,19 +496,70 @@ class App {
       this.cd.markForCheck();
     }
   }
+  duplicate(a: Agent) {
+    this.show('New agent');
+    this.draft = { ...a, id: '', name: a.name.slice(0, 34) + ' copy' };
+  }
+  exportProfile(a: Agent) {
+    const { id, ...profile } = a;
+    const link = document.createElement('a');
+    link.download = a.name.replace(/[^a-zA-Z0-9_-]/g, '_') + '.json';
+    link.href = URL.createObjectURL(
+      new Blob([JSON.stringify(profile, null, 2)], { type: 'application/json' }),
+    );
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 3000);
+  }
+  async readProfile(input: HTMLInputElement) {
+    const file = input.files?.[0];
+    input.value = '';
+    if (!file) return;
+    try {
+      if (file.size > 60000) throw Error();
+      const data = JSON.parse(await file.text());
+      const draft = emptyAgent();
+      for (const key of Object.keys(draft) as (keyof Agent)[]) {
+        if (key === 'id' || !Object.hasOwn(data, key)) continue;
+        if (
+          typeof data[key] !== typeof draft[key] &&
+          !(key === 'budget' && typeof data[key] === 'number')
+        )
+          throw Error();
+        Object.assign(draft, { [key]: data[key] });
+      }
+      if (
+        !draft.name ||
+        !draft.instructions ||
+        !draft.role ||
+        !/^#[0-9a-f]{6}$/i.test(draft.color) ||
+        !this.provider(draft.provider)
+      )
+        throw Error();
+      this.show('New agent');
+      this.draft = draft;
+      this.note = 'Review the imported instructions and permissions before saving.';
+    } catch {
+      this.show('Import profile');
+      this.error = 'Choose a valid XenoBoard JSON profile under 60 KB with a known provider.';
+    } finally {
+      this.cd.markForCheck();
+    }
+  }
   create() {
-    const { name, role, instructions, color } = this.draft;
-    const payload = { name, role, instructions, color };
+    const { id, ...payload } = this.draft;
     if (this.dialog === 'Edit agent') this.send('agents/' + this.draft.id, payload, 'PUT');
     else this.send('agents', payload);
   }
   dispatch(r?: Run) {
-    if (this.busy || !this.data.codex.available || this.offline) return;
+    if (this.busy || (!r && !this.available) || this.offline) return;
     if (!r && (!this.selected || !this.prompt.trim() || !this.project)) return;
     const { agentId, prompt } = r ?? { agentId: this.selected.id, prompt: this.prompt };
     this.restart = !!r;
     this.pending = {
       ...options(r ?? this.config),
+      provider: r?.provider || this.providerId,
+      sessionId: r ? '' : this.sessionId,
+      dependsOn: r?.dependsOn || (!r ? this.dependsOn : ''),
       agentId,
       prompt,
       project: r?.project || this.project,
@@ -345,18 +567,40 @@ class App {
     if (this.pending.writable) this.show('Approve workspace write');
     else this.send('runs', this.pending);
   }
-  followUp(r: Run) {
+  handoff(r: Run) {
+    this.compose(this.agents.find((a) => a.id !== r.agentId) ?? this.agents[0], '');
+    this.config.project = r.project;
+    this.config.writable = this.config.isolate = false;
+    this.dependsOn = r.id;
+    this.continuing = false;
+  }
+  restore(r: Run) {
+    this.compose(this.agent(r.agentId), r.prompt);
+    if (r.agentId === 'xeno') this.planner = r.provider;
     this.config = options(r);
+    this.dependsOn = r.dependsOn || '';
+  }
+  followUp(r: Run) {
+    this.restore(r);
     if (r.worktree) {
       this.config.project = r.worktree;
+      this.dependsOn = '';
       this.config.isolate = false;
+    }
+    if (r.agentId !== 'xeno' && r.sessionId && supports(this.provider(r.provider), 'resume')) {
+      this.sessionId = r.sessionId;
+      this.continuing = false;
+      this.prompt = '';
+      this.dependsOn = '';
+      this.config.isolate = false;
+      return;
     }
     const prompt = r.prompt.length > 2200 ? '…' + r.prompt.slice(-2200) : r.prompt;
     const output = r.output.length > 3500 ? '…' + r.output.slice(-3500) : r.output;
     const context =
       'Previous task:\n' + prompt + '\n\nPrevious response:\n' + output + '\n\nFollow-up:\n';
     this.continuing = true;
-    this.compose(this.agent(r.agentId), context);
+    this.prompt = context;
     setTimeout(() => {
       const input = document.querySelector<HTMLTextAreaElement>('#prompt');
       input?.setSelectionRange(context.length, context.length);
@@ -365,8 +609,7 @@ class App {
   }
   retry(r: Run) {
     this.continuing = false;
-    this.config = options(r);
-    this.compose(this.agent(r.agentId), r.prompt);
+    this.restore(r);
   }
 }
 bootstrapApplication(App);

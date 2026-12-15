@@ -1,6 +1,31 @@
 import { Component, Input, ElementRef, inject } from '@angular/core';
 import {
   createElement,
+  Settings2,
+  Download,
+  Upload,
+  GitMerge,
+  GitPullRequest,
+  KeyRound,
+  ExternalLink,
+  Unplug,
+  Plug,
+  RefreshCw,
+  Workflow,
+  Globe,
+  MessagesSquare,
+  CircleCheck,
+  Wrench,
+  Code2,
+  Fingerprint,
+  Eye,
+  Binary,
+  Feather,
+  Cat,
+  Brain,
+  Orbit,
+  Package,
+  WandSparkles,
   FolderOpen,
   Folder,
   ArrowUp,
@@ -46,6 +71,31 @@ import {
 } from 'lucide';
 
 const icons = {
+  Settings2,
+  Download,
+  Upload,
+  GitMerge,
+  GitPullRequest,
+  KeyRound,
+  ExternalLink,
+  Unplug,
+  Plug,
+  RefreshCw,
+  Workflow,
+  Globe,
+  MessagesSquare,
+  CircleCheck,
+  Wrench,
+  Code2,
+  Fingerprint,
+  Eye,
+  Binary,
+  Feather,
+  Cat,
+  Brain,
+  Orbit,
+  Package,
+  WandSparkles,
   FolderOpen,
   Folder,
   ArrowUp,
@@ -96,4 +146,26 @@ export class SymbolIcon {
   @Input({ required: true }) set name(value: Icon) {
     this.host.nativeElement.replaceChildren(createElement(icons[value]));
   }
+}
+
+export const avatars: Icon[] = [
+  'Bot',
+  'Sparkles',
+  'Terminal',
+  'ShieldCheck',
+  'Wrench',
+  'Code2',
+  'Cpu',
+  'Layers',
+  'Ghost',
+  'Feather',
+  'Cat',
+  'Brain',
+  'Orbit',
+  'Globe',
+  'Package',
+  'WandSparkles',
+];
+export function avatar(value?: string): Icon | undefined {
+  return avatars.find((i) => i === value);
 }

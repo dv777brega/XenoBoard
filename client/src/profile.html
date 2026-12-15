@@ -1,0 +1,227 @@
+<form class="profile" (submit)="$event.preventDefault(); submit()">
+  <div class="steps">
+    @for (name of ["Profile", "Runtime", "Controls"]; track name; let i = $index) {
+      <button type="button" [attr.aria-pressed]="page === i" (click)="page = i">
+        <b aria-hidden="true">{{ i + 1 }}</b
+        >{{ name }}
+      </button>
+    }
+  </div>
+  <div [hidden]="page !== 0">
+    <div class="model-picker">
+      <div>
+        <label for="name">Name</label
+        ><input
+          id="name"
+          required
+          maxlength="40"
+          [value]="draft.name"
+          (input)="draft.name = $any($event.target).value"
+          placeholder="e.g. ATLAS"
+        />
+      </div>
+      <div>
+        <label for="profile-provider">Provider</label>
+        <select
+          id="profile-provider"
+          [value]="draft.provider"
+          (change)="setProvider($any($event.target).value)"
+        >
+          @if (!provider) {
+            <option [value]="draft.provider">{{ draft.provider }}</option>
+          }
+          @for (p of providers; track p.id) {
+            <option [value]="p.id" [selected]="p.id === draft.provider">{{ p.name }}</option>
+          }
+        </select>
+      </div>
+    </div>
+    <label for="role">Role</label
+    ><input
+      required
+      maxlength="80"
+      id="role"
+      [value]="draft.role"
+      (input)="draft.role = $any($event.target).value"
+      placeholder="e.g. Code reviewer"
+    />
+    <label for="instructions">Instructions</label
+    ><textarea
+      required
+      id="instructions"
+      maxlength="4000"
+      [value]="draft.instructions"
+      (input)="draft.instructions = $any($event.target).value"
+      placeholder="Describe the agent’s responsibilities…"
+    ></textarea>
+    <div class="identity">
+      <span class="glyph" [style.--accent]="draft.color"
+        ><x-icon [name]="avatar(draft.avatar) ?? 'Bot'"
+      /></span>
+      <div>
+        <label>Avatar</label>
+        <div class="avatars">
+          @for (icon of avatars; track icon) {
+            <button
+              type="button"
+              [attr.aria-label]="'Avatar ' + icon"
+              [attr.aria-pressed]="draft.avatar === icon"
+              (click)="draft.avatar = icon"
+            >
+              <x-icon [name]="icon" />
+            </button>
+          }
+        </div>
+        <label>Color</label>
+        <div class="colors row">
+          @for (c of colors; track c) {
+            <button type="button" [attr.aria-label]="c" [style.background]="c" (click)="draft.color = c">
+              @if (c === draft.color) {
+                <x-icon name="Check" />
+              }
+            </button>
+          }
+          <input
+            type="color"
+            aria-label="Custom color"
+            [value]="draft.color"
+            (input)="draft.color = $any($event.target).value"
+          />
+        </div>
+      </div>
+    </div>
+  </div>
+  <div [hidden]="page !== 1">
+    <div class="model-picker">
+      <div>
+        <label for="profile-model">Model</label>
+        @if(!models.length&&draft.provider!=='codex'&&draft.provider!=='ollama'){
+          <input id="profile-model" maxlength="160" placeholder="Runtime default" [value]="draft.model" (input)="draft.model=$any($event.target).value;draft.effort=''">
+        }@else{
+        <select
+          id="profile-model"
+          [value]="draft.model"
+          (change)="draft.model = $any($event.target).value; draft.effort = ''"
+        >
+          <option value="">Provider default</option>
+          @if (draft.model && !modelListed) {
+            <option [value]="draft.model" selected>{{ draft.model }} · Unavailable</option>
+          }
+          @for (m of models; track m.id) {
+            <option [value]="m.id" [selected]="draft.model === m.id">{{ m.id }}</option>
+          }
+        </select>
+        }
+      </div>
+      <div>
+        <label for="profile-effort">Reasoning effort</label>
+        <select
+          id="profile-effort"
+          [value]="draft.effort"
+          [disabled]="!efforts.length"
+          (change)="draft.effort = $any($event.target).value"
+        >
+          <option value="">Default</option>
+          @for (e of efforts; track e) {
+            <option [value]="e" [selected]="draft.effort === e">{{ e }}</option>
+          }
+        </select>
+      </div>
+    </div>
+    <label for="skills">Skills</label>
+    <textarea
+      id="skills"
+      [value]="draft.skills"
+      maxlength="4000"
+      (input)="draft.skills = $any($event.target).value"
+      placeholder="Additional skills or workflow instructions for each task"
+    ></textarea>
+    @if (supports(provider, "mcp")) {
+      <label for="mcp">MCP servers</label>
+      <input
+        id="mcp"
+        [value]="draft.mcp"
+        (input)="draft.mcp = $any($event.target).value"
+        placeholder="Comma-separated server names"
+      />
+      <small>Use only names of trusted servers already configured in the runtime.</small>
+    } @else {
+      <p>This adapter does not expose MCP configuration.</p>
+    }
+    <small
+      >Keep credentials out of instructions, skills and settings. They are included in profile
+      exports.</small
+    >
+  </div>
+  <div [hidden]="page !== 2">
+    <label for="profile-access">Workspace access</label>
+    <select
+      id="profile-access"
+      [value]="draft.access"
+      (change)="draft.access = $any($event.target).value"
+    >
+      <option value="ask">Require approval for writes</option>
+      <option value="read-only">Read-only</option>
+    </select>
+    <label for="tools">Tool permissions</label>
+    <select
+      id="tools"
+      [value]="draft.tools"
+      [disabled]="!supports(provider, 'files')"
+      (change)="draft.tools = $any($event.target).value"
+    >
+      <option value="default">Provider restrictions</option>
+      @if (supports(provider, "files")) {
+        <option value="files">File tools only</option>
+      }
+    </select>
+    <small>Run permissions cannot exceed the provider’s capabilities or this profile’s access.</small>
+    <label for="minutes">Maximum duration (minutes)</label>
+    <input
+      required
+      type="number"
+      id="minutes"
+      min="1"
+      max="240"
+      [value]="draft.minutes"
+      (input)="draft.minutes = +$any($event.target).value"
+    />
+    @if (supports(provider, "budget")) {
+      <label for="budget">Maximum spend (USD)</label>
+      <input
+        id="budget"
+        type="number"
+        min="0.01"
+        step="0.01"
+        [value]="draft.budget ?? ''"
+        placeholder="No limit"
+        (input)="draft.budget = $any($event.target).value ? +$any($event.target).value : null"
+      />
+    } @else {
+      <p>The runtime does not expose a spending limit.</p>
+    }
+  </div>
+  @if (provider && !provider.available) {
+    <p class="queued">
+      You can save this profile now. Connect {{ provider.name }} before starting a run.
+    </p>
+  }
+  <div class="row profile-buttons">
+    <button type="button" class="secondary" (click)="page = page === 2 ? 0 : page + 1">
+      {{ page === 2 ? "Profile" : "Next" }}<x-icon name="ArrowRight" />
+    </button>
+    <button
+      class="primary"
+      [disabled]="
+        busy ||
+        !draft.name.trim() ||
+        !draft.role.trim() ||
+        !draft.instructions.trim() ||
+        draft.minutes < 1 ||
+        draft.minutes > 240
+      "
+    >
+      {{ draft.id ? "Save changes" : "Create agent" }}
+    </button>
+  </div>
+</form>

@@ -3,14 +3,16 @@ using XenoBoard.Data;
 
 sealed class Coordinator(IReadOnlyList<Agent> profiles)
 {
-    // Keep the server in charge of agent identities, project, permissions and fan-out.
-    // The model only chooses a subset of this snapshot and assigns each a task.
+    // The planner can assign work and choose dependencies, never credentials or write permissions.
     public string Request(string prompt) => $"""
         You are XENO, a read-only planning coordinator. Do not perform the work or launch tools or agents.
-        Select one to four distinct profiles from the following JSON roster. Use their exact id.
-        Assign self-contained tasks with necessary user context. Partition changes into disjoint files.
-        Each worker receives only its task and its profile, with no other worker's output.
-        Roster: {JsonSerializer.Serialize(profiles.Select(a => new { id = a.Id, a.Name, a.Role }))}
+        Return only a JSON object with a tasks array. Each task has agentId, prompt and dependsOn.
+        Choose one to four distinct profiles from the roster using exact IDs, one task per profile.
+        Partition changes into disjoint files. Include the necessary user context in each prompt.
+        Set dependsOn to an array of earlier agent IDs for work that needs their results or a code
+        review. Use [] for independent tasks. Each dependent worker receives the public output of
+        its predecessors, including references to any artifacts. Never ask for secrets or private reasoning.
+        Roster: {JsonSerializer.Serialize(profiles.Select(a => new { id = a.Id, a.Name, a.Role, a.Provider }))}
         User request:
         {prompt}
         """;
@@ -29,34 +31,40 @@ sealed class Coordinator(IReadOnlyList<Agent> profiles)
                 {
                     type = "object",
                     additionalProperties = false,
-                    required = new[] { "agentId", "prompt" },
+                    required = new[] { "agentId", "prompt", "dependsOn" },
                     properties = new
                     {
                         agentId = new { type = "string", @enum = profiles.Select(a => a.Id) },
-                        prompt = new { type = "string" }
+                        prompt = new { type = "string" },
+                        dependsOn = new { type = "array", items = new {type = "string"} }
                     }
                 }
             }
         }
     });
 
-    record Assignment(string? AgentId, string? Prompt);
+    record Assignment(string? AgentId, string? Prompt, string[]? DependsOn);
     record Plan(Assignment?[]? Tasks);
+    public sealed record TaskSpec(Agent Agent, string Prompt, string[] DependsOn);
 
-    public List<(Agent Agent, string Prompt)>? Parse(string text)
+    public List<TaskSpec>? Parse(string text)
     {
         try
         {
             var tasks = JsonSerializer.Deserialize<Plan>(text, JsonSerializerOptions.Web)?.Tasks;
             if (tasks == null || tasks.Length is < 1 or > 4) return null;
-            var result = new List<(Agent Agent, string Prompt)>();
+            var result = new List<TaskSpec>();
+            var assigned = new HashSet<string>();
             foreach (var item in tasks)
             {
                 var agent = profiles.FirstOrDefault(a => a.Id == item?.AgentId);
-                if (agent == null || result.Any(r => r.Agent.Id == agent.Id)
+                var dependencies = item?.DependsOn ?? [];
+                // Only backward edges are legal, which also rules out self-dependencies and cycles.
+                if (agent == null || dependencies.Length > result.Count || !assigned.IsSupersetOf(dependencies)
+                    || dependencies.Distinct().Count() != dependencies.Length || !assigned.Add(agent.Id)
                     || string.IsNullOrWhiteSpace(item?.Prompt)
                     || item.Prompt.Length > 8000 || item.Prompt.Contains('\0')) return null;
-                result.Add((agent, item.Prompt.Trim()));
+                result.Add(new(agent, item.Prompt.Trim(), dependencies));
             }
             return result;
         }

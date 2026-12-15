@@ -1,6 +1,6 @@
 # XenoBoard
 
-XenoBoard is a single-user development dashboard. The Angular client talks to an ASP.NET Core service on loopback. The service launches authenticated Codex CLI processes and stores profiles, transcripts, execution settings and reported usage in SQLite. A browser tab can close without cancelling work.
+XenoBoard is a single-user development dashboard. The Angular client talks to an ASP.NET Core service on loopback. The service dispatches tasks to local provider runtimes and stores profiles, transcripts, execution settings and reported usage in SQLite. A browser tab can close without cancelling work.
 
 ## Open the command center
 
@@ -8,26 +8,43 @@ On this KDE installation, launch **XenoBoard** from the desktop or application m
 
 1. Select **Project** and browse to a trusted project, or enter an absolute path. Hidden folders can be entered by path.
 2. Select a profile in the network or choose **XENO** for automatic delegation. Use **Agents** to create or edit reusable instructions.
-3. Choose the CLI default or select a model and effort from the local Codex catalog. Availability and quota are determined by the signed-in account. A missing catalog leaves CLI defaults available.
+3. Choose an available runtime on **Providers**. Select a provider, model and supported effort on each profile. XENO has a separate coordinator selector. Availability and quota are determined by the signed-in account. A missing catalog leaves CLI defaults available.
 4. Describe the task. Read-only is the default. Choose workspace-write and review the confirmation to allow editing and running tests. Direct edits change the selected directory. Cancellation does not undo writes.
-5. Open a run to view conversation and terminal events, reported token counts, linked jobs, or process controls. The CLI publishes agent messages and command events as they become available. Command output can arrive together at command completion. The terminal is a transcript. **Continue** drafts a fresh run with editable excerpts from the previous prompt and response. It selects the existing worktree when available. It does not restore hidden session state.
+5. Open a run to view conversation and terminal events, reported token counts, linked jobs, or process controls. The CLI publishes agent messages and command events as they become available. Command output can arrive together at command completion. The terminal is a transcript. **Continue** resumes a recorded Claude session in its original directory when supported. Otherwise it drafts a fresh run with editable excerpts from the previous prompt and response. It selects the existing worktree when available. It does not restore hidden session state.
 
-**XENO** plans in read-only mode and assigns up to four independent tasks to distinct profiles. Jobs inherit the chosen scope. Approving a writable plan authorizes the delegated jobs. Planner completion means dispatch succeeded. Check the child statuses and results individually. Each child can be cancelled independently.
+**XENO** plans in read-only mode and assigns up to four tasks with optional dependencies to distinct profiles. Jobs inherit the chosen scope. Approving a writable plan authorizes the delegated jobs. Planner completion means dispatch succeeded. Check the child statuses and results individually. Each child can be cancelled independently.
 
 **Git worktrees** require a Git project root with a commit. Each isolated job starts at committed HEAD, excluding uncommitted and untracked files. Its detached worktree stays on disk under the data directory in `worktrees/<run-id>`. Review changes at the path shown in run details. Changes are never merged automatically. Deleting history leaves worktrees intact. After saving the changes you want, use Git's normal worktree management to remove clean worktrees.
 
+## Connect a provider
+
+Open **Providers → Connect**. Use the official sign-in command below, or launch native login in Konsole from the wizard when available. **Test connection** refreshes installation and local authentication checks without submitting a prompt. It cannot confirm quota or model entitlements. Restart the user service if its PATH has changed.
+
+| Provider | Setup on this desktop | Scope |
+| --- | --- | --- |
+| [Codex](https://developers.openai.com/codex/cli/) | `npm install -g @openai/codex`, then `codex login` | Read-only or approved workspace edits and tests |
+| [Claude Code](https://code.claude.com/docs/en/setup) | Install the unmodified CLI 2.1.248+ from the linked guide, run `claude auth login`, then `claude auth status` | Restricted file tools, session continuation and optional USD budget. No shell |
+| [Gemini CLI](https://geminicli.com/docs/get-started/authentication/) | `npm install -g @google/gemini-cli`, then `gemini` and sign in | Read-only preview |
+| [GitHub Copilot CLI](https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli/authenticate-copilot-cli) | `npm install -g @github/copilot`, then `copilot login` | Read-only preview |
+| [Kimi CLI](https://moonshotai.github.io/kimi-cli/en/reference/kimi-command.html) | `uv tool install kimi-cli`, then `kimi login` | Read-only preview for the Python CLI |
+| [Ollama](https://docs.ollama.com/capabilities/tool-calling) | Start `ollama serve`, then `ollama pull qwen3:8b` and select a local model reporting tool support | Local list, read and approved file replacement tools. No shell or native session |
+
+Claude, Gemini and Copilot accept your own supported key in the wizard. The server writes keys to the desktop Secret Service through `secret-tool`. A locked or missing keyring blocks key storage. Disconnect removes only that key. Use each native CLI to manage its own login. Never enter session cookies or OAuth credentials. The Claude subscription flow stays in the unmodified CLI. Preview runtimes require Linux Bubblewrap and a home under /home. Their local login state is unknown. A headless CLI or organizational policy can still prevent execution. Model aliases are suggestions where a live catalog is unavailable. Custom MCP launch configuration is disabled. Skills are additional instructions.
+
+**Handoffs** send the prior public result and a bounded review patch where available to the receiving provider. Review source and destination before sharing project data. The timeline links dependent runs. Failed or cancelled predecessors block dependent work. Review a completed writable worktree with **Review changes**. Approval applies a matching text patch to a clean source checkout without committing. Changed patches, conflicting edits, sensitive files and oversized patches require fresh or manual review.
+
 ## Operation and limits
 
-- Two jobs can execute concurrently, with room for 32 queued and running jobs combined. Direct writes to the same project path run serially. Avoid overlapping nested directories.
-- Pause and resume use Linux process-group signals when setsid is available. Pausing holds a worker and does not pause the 15-minute timeout or guarantee remote inference stops. Cancelling terminates local execution. Restart submits a fresh job with the same options and current profile, with new approval for writes.
+- Four jobs can execute concurrently by default, with room for 32 queued and running jobs combined. Direct writes to the same project path run serially. Set global and provider limits from 1 to 16 under **Providers → Execution limits**. Lower limits affect future starts.
+- Pause and resume use Linux process-group signals when setsid is available. Pausing holds a worker and does not pause the profile timeout (15 minutes by default) or guarantee remote inference stops. Cancelling terminates local execution. Restart submits a fresh job with the same options and current profile, with new approval for writes.
 - The dashboard shows active jobs plus the 100 most recent finished jobs. Token counts come from CLI events. Cached input is included in input. Missing counts are unknown. Usage is limited to the jobs shown and is not an account bill. CPU and RAM are host-wide Linux counters.
 - Restarting the service interrupts unfinished runs. Check for active work first. Removing a profile preserves run history.
 - Use a trusted single-user machine. The API checks loopback and browser origin but has no user authentication. Local applications can access the API, including approval requests. Each write grant expires after two minutes, is single-use and is bound to the task, profile, project and execution options. A coordinator grant covers the selected roster.
-- Only run trusted projects with trusted profiles. The Codex sandbox controls writes. Read-only does not ensure confidentiality. A model may see workspace content and command output. Prompts, messages and terminal logs can contain sensitive data. SQLite stores them unencrypted. Protect the data directory and stop the service before backing it up.
+- Only run trusted projects with trusted profiles. Provider capabilities and the selected permission mode control writes. Read-only does not ensure confidentiality. A model may see workspace content and command output. Prompts, messages and terminal logs can contain sensitive data. SQLite stores them unencrypted. Protect the data directory and stop the service before backing it up.
 
 ## Install or rebuild
 
-Use Linux, Node 26 with npm, .NET SDK 10, Git and a signed-in Codex CLI. On a new machine, authenticate the CLI once. The launcher checks PATH plus `~/.dotnet` and `~/.local/bin`.
+Use Linux, Node 26 with npm, .NET SDK 10, Git and a supported provider runtime. Authenticate each CLI using its official sign-in flow. The launcher checks PATH plus `~/.dotnet` and `~/.local/bin`.
 
 ```sh
 ./xenoboard build
@@ -47,7 +64,8 @@ systemctl --user stop xenoboard
 | --- | --- |
 | XENO_WORKSPACE | Project root |
 | XENO_DATA_DIR | $XDG_DATA_HOME/xenoboard or ~/.local/share/xenoboard |
-| XENO_CODEX | codex on PATH |
+| XENO_CODEX, XENO_CLAUDE, XENO_GEMINI, XENO_COPILOT, XENO_KIMI | Corresponding CLI on PATH, or set absolute executable paths |
+| XENO_OLLAMA_PORT | 11434 on IPv4 loopback |
 | ASPNETCORE_URLS | http://localhost:5180 |
 
 Use absolute paths for overrides. The desktop launcher targets the default port. See [architecture.md](architecture.md) for storage and recovery.

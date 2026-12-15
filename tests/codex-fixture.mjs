@@ -56,7 +56,14 @@ switch (args[0]) {
         agentId, prompt: prompt.includes('TEST_WRITE') ? 'TEST_WRITE ' + agentId : 'Review ' + agentId
       }))
       if (prompt.includes('TEST_BAD_PLAN')) tasks[1].agentId = 'xeno'
+      if (prompt.includes('TEST_MULTI')) {
+        tasks[0].prompt = 'TEST_ARTIFACT'
+        tasks[1].prompt = 'TEST_REVIEW'
+        tasks[1].dependsOn = ['architect']
+      }
       message(JSON.stringify({tasks}))
+    } else if (prompt.includes('TEST_ARTIFACT')) {
+      message('Review artifact: sample.mjs')
     } else if (write) {
       assert.equal(await readFile('README.md', 'utf8'), 'Baseline')
       await writeFile('fixture.txt', 'Edited')

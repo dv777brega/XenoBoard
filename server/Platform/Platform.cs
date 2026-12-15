@@ -14,7 +14,7 @@ static class Platform
     static (long Total, long Idle) previous;
     static double? lastCpu;
     static long sampled;
-    record Model(string Id, string[] Efforts);
+
 
     public static void Map(WebApplication app)
     {
@@ -22,7 +22,7 @@ static class Platform
         {
             var (cpuPercent, ramUsedBytes, ramTotalBytes) = Resources();
             return Results.Ok(new { cpuPercent, ramUsedBytes, ramTotalBytes, workspace = Workspace,
-                models = Models(), canPause = OperatingSystem.IsLinux() && File.Exists("/usr/bin/setsid") });
+                models = CodexModels(), canPause = OperatingSystem.IsLinux() && File.Exists("/usr/bin/setsid") });
         });
         app.MapGet("/api/projects", async (string? path, CancellationToken token) =>
         {
@@ -87,12 +87,6 @@ static class Platform
             return (input, "Isolation requires a Git project root with a commit.");
         var model = input.Model ?? "";
         var effort = input.Effort ?? "";
-        if (model != "" || effort != "")
-        {
-            var selected = Models().FirstOrDefault(m => m.Id == model);
-            if (selected == null || (effort != "" && !selected.Efforts.Contains(effort)))
-                return (input, "Select an available Codex model and reasoning effort.");
-        }
         return (input with { Project = path, Approval = "", Model = model, Effort = effort }, null);
     }
 
@@ -108,7 +102,7 @@ static class Platform
         finally { Marshal.FreeHGlobal(value); }
     }
 
-    static Model[] Models()
+    internal static ProviderModel[] CodexModels()
     {
         var dir = Environment.GetEnvironmentVariable("CODEX_HOME") ?? Path.Combine(Home, ".codex");
         try
@@ -116,7 +110,7 @@ static class Platform
             using var data = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(dir, "models_cache.json")));
             return data.RootElement.GetProperty("models").EnumerateArray()
                 .Where(m => !m.TryGetProperty("visibility", out var visibility) || visibility.GetString() == "list")
-                .Select(m => new Model(m.GetProperty("slug").GetString()!,
+                .Select(m => new ProviderModel(m.GetProperty("slug").GetString()!,
                     m.GetProperty("supported_reasoning_levels").EnumerateArray()
                     .Select(e => e.GetProperty("effort").GetString()!).ToArray())).ToArray();
         }

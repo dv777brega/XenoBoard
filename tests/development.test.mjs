@@ -180,6 +180,8 @@ test('development sessions', async t => {
   })
 
   await t.test('queued delegation cannot execute changed profiles under an old grant', async () => {
+    const limits = await get('limits')
+    await read(await send('limits', {global: 2, providers: {}}, 'PUT'), 200)
     const blockers = await Promise.all([1, 2].map(() => submit({...task, prompt: 'WAIT_FOR_CANCEL'})))
     await Promise.all(blockers.map(r => wait(r.id, job => job.status === 'running')))
     const job = await submit(await approve({...writable, agentId: 'xeno'}))
@@ -192,6 +194,7 @@ test('development sessions', async t => {
       assert.ok(!(await get('dashboard')).runs.some(r => r.parentId === job.id))
     } finally {
       await read(await send('agents/' + id, profile, 'PUT'), 200)
+      await read(await send('limits', limits, 'PUT'), 200)
     }
   })
 

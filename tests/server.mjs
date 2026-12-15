@@ -17,8 +17,10 @@ export async function until(check, timeout = 10000) {
   throw new Error('Timed out waiting for ' + check)
 }
 
-export async function startServer(t, { missingCLI = false } = {}) {
+export async function startServer(t, { missingCLI = false, claude = false, ollamaPort = 1, setup } = {}) {
   const root = await mkdtemp(join(tmpdir(), 'xenoboard-'))
+  const data = join(root, 'data')
+  await mkdir(data, {mode: 0o700})
   const workspace = join(root, 'project folder')
   await mkdir(join(workspace, 'src'), { recursive: true })
   await writeFile(join(workspace, 'README.md'), 'Baseline')
@@ -35,6 +37,12 @@ export async function startServer(t, { missingCLI = false } = {}) {
   const fixture = join(root, 'codex.mjs')
   await copyFile(new URL('./codex-fixture.mjs', import.meta.url), fixture)
   await chmod(fixture, 0o700)
+  const claudePath = join(root, 'claude.mjs')
+  if (claude) {
+    await copyFile(new URL('./claude-fixture.mjs', import.meta.url), claudePath)
+    await chmod(claudePath, 0o700)
+  }
+  if (setup) await setup({root, workspace, data})
   const socket = createServer()
   socket.listen(0, '127.0.0.1')
   await once(socket, 'listening')
@@ -48,7 +56,7 @@ export async function startServer(t, { missingCLI = false } = {}) {
   const server = new URL('../server/', import.meta.url)
   const dll = 'bin/' + config + '/net10.0/XenoBoard.dll'
   if (!existsSync(new URL(dll, server))) throw new Error('Build server first with dotnet build server -c ' + config)
-  let child
+  let child, logs = ''
   async function stop() {
     if (child && child.exitCode === null && child.signalCode === null) {
       const exited = once(child, 'exit')
@@ -62,11 +70,11 @@ export async function startServer(t, { missingCLI = false } = {}) {
     child = spawn(dotnet, [dll], {
       cwd: server, stdio: ['ignore', 'pipe', 'pipe'],
       // Keep fixture processes isolated from the developer's CLI credentials and configuration.
-      env: { HOME: root, PATH: dirname(process.execPath) + ':/usr/bin', LANG: 'C.UTF-8',
-        XENO_DATA_DIR: join(root, 'data'), XENO_WORKSPACE: workspace,
+      env: { XENO_OLLAMA_PORT: String(ollamaPort), HOME: root, PATH: dirname(process.execPath) + ':/usr/bin', LANG: 'C.UTF-8',
+        XENO_DATA_DIR: data, XENO_WORKSPACE: workspace, XENO_CLAUDE: claudePath,
+        XENO_GEMINI: join(root,'gemini'), XENO_COPILOT: join(root,'copilot'), XENO_KIMI: join(root,'kimi'),
         XENO_CODEX: missingCLI ? join(root, 'absent') : fixture, ASPNETCORE_URLS: origin }
     })
-    let logs = ''
     for (const stream of [child.stdout, child.stderr]) stream.on('data', chunk => logs += chunk)
     await until(async () => {
       if (child.exitCode !== null) throw new Error(logs)
@@ -78,5 +86,5 @@ export async function startServer(t, { missingCLI = false } = {}) {
     await rm(root, { recursive: true, force: true })
   })
   await restart()
-  return {origin, restart, workspace}
+  return {origin, restart, workspace, root, data, logs: () => logs}
 }

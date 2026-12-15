@@ -17,8 +17,8 @@
     </nav>
     <button
       class="connection"
-      [class.bad]="offline || !data.codex.available"
-      (click)="show('Codex connection')"
+      [class.bad]="offline || !available"
+      (click)="show('Connect provider', providerId)"
     >
       <i></i
       >{{
@@ -26,9 +26,9 @@
           ? "Disconnected"
           : !loaded
             ? "Connecting"
-            : data.codex.available
-              ? "Codex online"
-              : "Codex offline"
+            : available
+              ? current?.authenticated===null&&providerId!=='ollama' ? connectionName + " · Unverified" : connectionName + " online"
+              : connectionName + " offline"
       }}<x-icon name="ChevronDown" />
     </button>
   </div>
@@ -47,7 +47,26 @@
         >
       </div>
     } @else if (tab === "Agents") {
-      <button class="primary" (click)="show('New agent')"><x-icon name="Plus" />New agent</button>
+      <div class="agent-actions row">
+        <input
+          type="file"
+          accept="application/json,.json"
+          hidden
+          #upload
+          (change)="readProfile(upload)"
+        />
+        <button class="secondary" (click)="upload.click()"><x-icon name="Upload" />Import</button>
+        <button class="primary" (click)="show('New agent')"><x-icon name="Plus" />New agent</button>
+      </div>
+    } @else if (tab === "Providers") {
+      <div class="row agent-actions">
+        <button class="secondary" (click)="show('Execution limits')">
+          <x-icon name="Settings2" />Execution limits
+        </button>
+        <button class="primary" (click)="loadProviders(true)" [disabled]="checking">
+          <x-icon name="RefreshCw" />{{ checking ? "Checking…" : "Refresh" }}
+        </button>
+      </div>
     } @else {
       <button class="primary" (click)="compose()"><x-icon name="Plus" />New run</button>
     }
@@ -154,7 +173,9 @@
               <span class="glyph"><x-icon [name]="icon(a)" /></span>
               <span
                 ><strong>{{ a.name }}</strong
-                ><small [class.lit]="state(a) !== 'Idle'"><i></i>{{ state(a) }}</small></span
+                ><x-provider [id]="a.provider" /><small [class.lit]="state(a) !== 'Idle'"
+                  ><i></i>{{ state(a) }}</small
+                ></span
               >
             </button>
           }
@@ -183,7 +204,8 @@
             @if (selected) {
               <x-icon [name]="icon(selected)" [style.color]="selected.color" /><strong>{{
                 selected.name
-              }}</strong>
+              }}</strong
+              ><x-provider [id]="providerId" />
             } @else {
               Select agent
             }
@@ -192,12 +214,12 @@
           @if (picker) {
             <div class="options">
               <button (click)="select(coordinator)">
-                <x-icon class="lit" name="Sparkles" /><strong>XENO</strong
-                ><small>Auto-delegate</small>
+                <x-icon class="lit" name="Sparkles" /><strong>XENO</strong><small>Auto-delegate</small>
               </button>
               @for (a of agents; track a.id) {
                 <button (click)="select(a)">
-                  <x-icon [name]="icon(a)" [style.color]="a.color" /><strong>{{ a.name }}</strong>
+                  <x-icon [name]="icon(a)" [style.color]="a.color" /><strong>{{ a.name }}</strong
+                  ><x-provider [id]="a.provider" />
                   @if (a === selected) {
                     <x-icon name="Check" />
                   }
@@ -210,23 +232,48 @@
           }
         </div>
         @if (selected === coordinator) {
-          <small class="tip">XENO plans the task and delegates to up to four profiles.</small>
+          <label for="planner">Coordinator provider</label>
+          <select
+            id="planner"
+            [value]="planner"
+            (change)="planner = $any($event.target).value; config.model = config.effort = sessionId = ''"
+          >
+            @for (p of providers; track p.id) {
+              <option
+                [value]="p.id"
+                [selected]="planner === p.id"
+                [disabled]="!supports(p, 'coordinator')"
+              >
+                {{ p.name }}
+              </option>
+            }
+          </select>
+          <small class="tip"
+            >XENO can share project context and outputs across providers when delegating to up to four
+            profiles.</small
+          >
         }
         <div class="model-picker">
           <div>
-            <label for="model">Model</label
-            ><select
+            <label for="model">Model</label>
+            @if(!models.length&&providerId!=='codex'&&providerId!=='ollama'){
+              <input id="model" maxlength="160" placeholder="Runtime default" [value]="config.model" (input)="config.model=$any($event.target).value;config.effort=''">
+            }@else{
+            <select
               id="model"
               [value]="config.model"
               (change)="config.model = $any($event.target).value; config.effort = ''"
             >
-              <option value="">Codex default</option>
+              <option value="">
+                {{ selected?.model ? "Profile · " + selected.model : labelFor(providerId) + " default" }}
+              </option>
               @for (model of models; track model.id) {
                 <option [value]="model.id" [selected]="model.id === config.model">
                   {{ model.id }}
                 </option>
               }
             </select>
+            }
           </div>
           <div>
             <label for="effort">Reasoning effort</label
@@ -260,17 +307,48 @@
           (keydown.control.enter)="dispatch()"
           (keydown.meta.enter)="dispatch()"
         ></textarea>
+        @if (sessionId) {
+          <button class="tip" (click)="sessionId = ''">
+            Native session · Start fresh<x-icon name="X" />
+          </button>
+        }
+        @if (dependencies.length && !sessionId) {
+          <details class="deps" [open]="!!dependsOn">
+            <summary>{{ dependsOn ? "Task handoff" : "Add dependency" }}</summary>
+            <select
+              aria-label="Depends on"
+              [value]="dependsOn"
+              (change)="dependsOn = $any($event.target).value"
+            >
+              <option value="">No dependency</option>
+              @for (task of dependencies; track task.id) {
+                <option [value]="task.id" [selected]="dependsOn === task.id">
+                  {{ agent(task.agentId)?.name }} · {{ task.prompt.slice(0, 60) }}
+                </option>
+              }
+            </select>
+            <small
+              >Wait for the selected task, then share its public output with the next provider. Use the
+              prompt to send instructions.</small
+            >
+          </details>
+        }
         <div class="permission" role="group" aria-label="Permissions">
           <button [attr.aria-pressed]="!config.writable" (click)="config.writable = false">
             <x-icon name="LockKeyhole" />Read-only
           </button>
-          <button [attr.aria-pressed]="config.writable" (click)="config.writable = true">
+          <button
+            [disabled]="!canWrite"
+            [attr.aria-pressed]="config.writable"
+            (click)="config.writable = true"
+          >
             <x-icon name="FileCode2" />Workspace-write
           </button>
         </div>
         <label class="isolate"
           ><input
             type="checkbox"
+            [disabled]="!!sessionId"
             [checked]="config.isolate"
             (change)="config.isolate = $any($event.target).checked"
           />Git worktree <small>Requires committed HEAD</small></label
@@ -278,16 +356,14 @@
         @if (error && !dialog) {
           <p class="warn">{{ error }}</p>
         }
-        @if (loaded && !data.codex.available) {
-          <button class="warn" (click)="show('Codex connection')">
-            Codex unavailable · Details
+        @if (loaded && !available && !checking) {
+          <button class="warn" (click)="go('Providers')">
+            {{ labelFor(providerId) }} unavailable · Providers
           </button>
         }
         <button
           class="primary dispatch"
-          [disabled]="
-            busy || !project || !selected || !data.codex.available || offline || !prompt.trim()
-          "
+          [disabled]="busy || !project || !selected || !available || offline || !prompt.trim()"
           (click)="dispatch()"
         >
           <x-icon name="Play" />{{ busy ? "Sending…" : "Run task" }} <kbd>Ctrl ↵</kbd>
@@ -295,7 +371,19 @@
       </section>
     </div>
   }
-  @if (tab === "Agents") {
+  @if (tab === "Providers") {
+    <x-providers
+      [providers]="providers"
+      [runs]="data.runs"
+      [checking]="checking"
+      [error]="catalogError"
+      (configure)="show('Configure provider', $event)"
+      (connect)="show('Connect provider', $event)"
+      (test)="testProvider($event)"
+      [result]="testResult"
+      [pending]="testing"
+    />
+  } @else if (tab === "Agents") {
     <section class="coordinator row">
       <span><x-icon class="lit" name="Sparkles" />XENO · Coordinator</span
       ><small>{{ coordinator.instructions }}</small>
@@ -303,8 +391,21 @@
         Delegate<x-icon name="ArrowRight" />
       </button>
     </section>
+    <div class="row agent-options">
+      <small>{{ filteredAgents.length }} saved profiles</small>
+      <select
+        aria-label="Filter agent provider"
+        [value]="providerFilter"
+        (change)="providerFilter = $any($event.target).value"
+      >
+        <option value="">All providers</option>
+        @for (p of providers; track p.id) {
+          <option [value]="p.id">{{ p.name }}</option>
+        }
+      </select>
+    </div>
     <div class="cards">
-      @for (a of agents; track a.id) {
+      @for (a of filteredAgents; track a.id) {
         <section [style.--accent]="a.color">
           <div class="row">
             <span class="glyph"><x-icon [name]="icon(a)" /></span>
@@ -313,8 +414,25 @@
               [attr.aria-label]="'Edit ' + a.name"
               (click)="show('Edit agent', a.id)"
             >
-              <x-icon name="Pencil" /></button
-            ><button
+              <x-icon name="Pencil" />
+            </button>
+            <button
+              class="small"
+              title="Duplicate profile"
+              [attr.aria-label]="'Duplicate ' + a.name"
+              (click)="duplicate(a)"
+            >
+              <x-icon name="Copy" />
+            </button>
+            <button
+              class="small"
+              title="Export profile"
+              [attr.aria-label]="'Export ' + a.name"
+              (click)="exportProfile(a)"
+            >
+              <x-icon name="Download" />
+            </button>
+            <button
               class="small"
               [attr.aria-label]="'Delete ' + a.name"
               (click)="show('Delete agent', a.id)"
@@ -323,15 +441,56 @@
             </button>
           </div>
           <h2>{{ a.name }}</h2>
+          <div class="profile-model">
+            <x-provider [id]="a.provider" /><small>{{ a.model || "Default model" }}</small>
+          </div>
           <small>{{ a.role }} · {{ state(a) }}</small>
           <p>{{ a.instructions }}</p>
           <button (click)="compose(a)">New run<x-icon name="ArrowRight" /></button>
         </section>
       } @empty {
-        <p>Create an agent to get started.</p>
+        <p>{{ providerFilter ? "No matching agents." : "Create an agent to get started." }}</p>
       }
     </div>
   } @else {
+    @if (fleet.length) {
+      <section class="runs fleet">
+        <div class="row heading">
+          <h2><x-icon name="Activity" />Live fleet</h2>
+          <small>{{ fleet.length }} active</small>
+        </div>
+        @for (task of fleet; track task.id) {
+          <button class="fleet-job" (click)="show('Run details', task.id)">
+            <x-provider [id]="task.provider" /><strong
+              >{{ agent(task.agentId)?.name }} · {{ task.prompt }}</strong
+            ><small [class]="task.status">{{ task.status }}</small>
+          </button>
+        }
+      </section>
+    }
+    @if (tab === "Runs" && timeline.length) {
+      <section class="runs">
+        <div class="row heading">
+          <h2><x-icon name="MessagesSquare" />Communication timeline</h2>
+        </div>
+        <div class="timeline">
+          @for (t of timeline; track t.id) {
+            <button (click)="show('Run details', t.id)">
+              <small>{{ t.createdAt | date: "MMM d, HH:mm" }}</small>
+              <span
+                >{{
+                  t.parentId
+                    ? "XENO"
+                    : agent(source(t.dependsOn.split(",")[0])?.agentId || "")?.name || "Dependency"
+                }}
+                → {{ agent(t.agentId)?.name || "Archived agent" }}</span
+              >
+              <strong>{{ t.prompt }}</strong>
+            </button>
+          }
+        </div>
+      </section>
+    }
     <section class="runs">
       @if (tab === "Overview") {
         <div class="row heading">
@@ -345,12 +504,20 @@
             aria-label="Search runs"
             [value]="query"
             (input)="query = $any($event.target).value"
-          /><select aria-label="Filter status" (change)="status = $any($event.target).value">
+          />
+          <select
+            aria-label="Filter run provider"
+            [value]="providerFilter"
+            (change)="providerFilter = $any($event.target).value"
+          >
+            <option value="">All providers</option>
+            @for (p of providers; track p.id) {
+              <option [value]="p.id">{{ p.name }}</option>
+            }
+          </select>
+          <select aria-label="Filter status" (change)="status = $any($event.target).value">
             <option value="">All statuses</option>
-            @for (
-              s of ["queued", "running", "paused", "completed", "failed", "cancelled"];
-              track s
-            ) {
+            @for (s of ["queued", "running", "paused", "completed", "failed", "cancelled"]; track s) {
               <option [value]="s">{{ s }}</option>
             }
           </select>
@@ -369,6 +536,7 @@
             <div [class.child]="!!r.parentId">{{ r.prompt }}</div>
             <div [style.color]="agent(r.agentId)?.color">
               {{ agent(r.agentId)?.name || "Deleted agent" }}
+              <x-provider [id]="r.provider" />
             </div>
             <div class="{{ r.status }}">{{ r.status }}</div>
             <div>{{ duration(r) }}</div>
@@ -393,7 +561,7 @@
 </main>
 <dialog
   #modal
-  [class.details]="dialog === 'Run details'"
+  [class.details]="dialog === 'Run details' || dialog === 'Review changes'"
   [attr.aria-label]="dialog"
   (cancel)="close()"
 >
@@ -407,9 +575,7 @@
     @if (system && !stale) {
       <p>
         Host CPU usage ·
-        {{
-          system.cpuPercent === null ? "Unavailable" : (system.cpuPercent | number: "1.0-1") + "%"
-        }}
+        {{ system.cpuPercent === null ? "Unavailable" : (system.cpuPercent | number: "1.0-1") + "%" }}
       </p>
       @if (system.ramTotalBytes) {
         <p>
@@ -436,36 +602,54 @@
       <dd>{{ (totals.total | number) ?? "—" }}</dd>
     </dl>
     <small
-      >Reported by Codex across the latest 100 runs. A dash means the value is unavailable.</small
+      >Reported across the latest 100 finished runs and all active runs. A dash means the value is
+      unavailable.</small
     >
+    <dl>
+      @for (p of providers; track p.id) {
+        <dt><x-provider [id]="p.id" /></dt>
+        <dd>{{ (providerUsage(p.id).total | number) ?? "—" }}</dd>
+      }
+    </dl>
   } @else if (dialog === "Approve workspace write" && pending) {
     <p class="queued">
-      Allow {{ agent(pending.agentId)?.name }} to create, modify and delete files and run commands
-      for this task?
+      Allow {{ agent(pending.agentId)?.name }} to modify the workspace using the tools permitted for this
+      task?
     </p>
     <pre>{{ pending.project }}</pre>
+    <x-provider [id]="pending.provider" />
     @if (pending.agentId === "xeno") {
       <p>
-        XENO plans in read-only mode. This approval also authorizes up to four delegated tasks with
-        write access.
+        XENO plans in read-only mode. This approval also authorizes up to four delegated tasks with write
+        access.
       </p>
     }
     @if (pending.isolate) {
       <p>
-        Each writable task runs in a separate Git worktree from committed HEAD. Uncommitted changes
-        are excluded.
+        Each writable task runs in a separate Git worktree from committed HEAD. Uncommitted changes are
+        excluded.
       </p>
     } @else {
       <p>Changes apply directly to your project.</p>
     }
     <label>Task prompt</label>
     <pre>{{ pending.prompt }}</pre>
+    @if (pending.dependsOn) {
+      <p class="queued">
+        This task receives public output from the selected dependencies. It may be shared across
+        providers.
+      </p>
+    }
     <details>
       <summary>Review agent instructions</summary>
       @for (a of pending.agentId === "xeno" ? agents : [agent(pending.agentId)]; track a?.id) {
         @if (a) {
-          <label>{{ a.name }} · {{ a.role }}</label>
+          <label>{{ a.name }} · {{ a.role }} · {{ labelFor(a.provider) }}</label>
           <pre>{{ a.instructions }}</pre>
+          @if (a.skills) {
+            <pre>{{ a.skills }}</pre>
+          }
+          <small>{{ a.access }} · {{ a.tools }} tools · {{ a.minutes }} min</small>
         }
       }
     </details>
@@ -476,68 +660,139 @@
       </button>
     </div>
   } @else if (dialog === "New agent" || dialog === "Edit agent") {
-    <form (submit)="$event.preventDefault(); create()">
-      <label for="name">Name</label
-      ><input
-        required
-        id="name"
-        [value]="draft.name"
-        maxlength="40"
-        placeholder="e.g. ATLAS"
-        (input)="draft.name = $any($event.target).value"
-      />
-      <label for="role">Role</label
-      ><input
-        required
-        maxlength="80"
-        id="role"
-        [value]="draft.role"
-        placeholder="e.g. Documentation"
-        (input)="draft.role = $any($event.target).value"
-      />
-      <label for="instructions">Instructions</label
-      ><textarea
-        required
-        maxlength="4000"
-        id="instructions"
-        [value]="draft.instructions"
-        placeholder="Define the agent’s responsibilities…"
-        (input)="draft.instructions = $any($event.target).value"
-      ></textarea>
-      <label>Color</label>
-      <div class="colors row">
-        @for (c of colors; track c) {
+    <x-profile [draft]="draft" [busy]="busy" [providers]="providers" (saveProfile)="create()" />
+  } @else if (dialog === "Execution limits") {
+    @if (editedLimits; as l) {
+      <form (submit)="$event.preventDefault(); action('limits', l, 'PUT')">
+        <p>Set the number of simultaneous jobs. Blank provider limits inherit the global limit.</p>
+        <label for="global">Global limit</label>
+        <input
+          id="global"
+          required
+          type="number"
+          min="1"
+          max="16"
+          [value]="l.global"
+          (input)="l.global = +$any($event.target).value"
+        />
+        <div class="model-picker">
+          @for (p of providers; track p.id) {
+            <div>
+              <label [for]="'limit-' + p.id">{{ p.name }}</label>
+              <input
+                [id]="'limit-' + p.id"
+                type="number"
+                min="1"
+                max="16"
+                [placeholder]="l.global + ''"
+                [value]="l.providers[p.id] ?? ''"
+                (input)="setLimit(l, p.id, $any($event.target).value)"
+              />
+            </div>
+          }
+        </div>
+        <button class="primary push" [disabled]="busy">Save limits</button>
+      </form>
+    } @else {
+      <p>Could not load worker limits. Refresh providers and retry.</p>
+    }
+  } @else if (dialog === "Connect provider" || dialog === "Configure provider") {
+    @if (chosen; as p) {
+      <div class="row push">
+        <x-provider [id]="p.id" /><small [class.lit]="p.available">{{ auth(p) }}</small>
+      </div>
+      <p>{{ p.message }}</p>
+      <section class="guide">
+        <h2><b>1</b>Install the official runtime</h2>
+        @if (p.installed) {
+          <small class="lit">Detected {{ p.version }}</small>
+        } @else if (p.install) {
+          <pre>{{ p.install }}</pre>
+        }
+        @if (p.docs) {
+          <a [href]="p.docs" target="_blank" rel="noopener noreferrer"
+            >Official documentation<x-icon name="ExternalLink"
+          /></a>
+        }
+      </section>
+      <section class="guide">
+        <h2><b>2</b>{{ p.id === "ollama" ? "Start the local runtime" : "Connect your account" }}</h2>
+        @if (p.login) {
+          <pre>{{ p.login }}</pre>
+        }
+        @if (p.installed && supports(p, "login")) {
           <button
-            type="button"
-            [attr.aria-label]="c"
-            [style.background]="c"
-            (click)="draft.color = c"
+            class="secondary"
+            [disabled]="busy"
+            (click)="action('providers/' + p.id + '/login', {})"
           >
-            @if (c === draft.color) {
-              <x-icon name="Check" />
-            }
+            Open native login<x-icon name="ExternalLink" />
           </button>
         }
-      </div>
-      <button
-        class="primary"
-        [disabled]="busy || !draft.name.trim() || !draft.role.trim() || !draft.instructions.trim()"
-      >
-        {{ draft.id ? "Save changes" : "Create agent" }}
-      </button>
-    </form>
+        @if (p.supportsKey) {
+          <label for="key">{{ p.hasKey ? "Replace saved key" : "Use your own API key" }}</label>
+          <input
+            type="password"
+            maxlength="4096"
+            id="key"
+            #key
+            autocomplete="off"
+            placeholder="API key"
+          />
+          <small>Stored in your system keyring. Never enter login tokens or session cookies.</small>
+          <div class="row push">
+            <button class="secondary" [disabled]="busy" (click)="saveKey(key)">Save key</button>
+            @if (p.hasKey) {
+              <button
+                class="warn"
+                [disabled]="busy"
+                (click)="confirm ? action('providers/' + p.id + '/key') : (confirm = true)"
+              >
+                {{ confirm ? "Confirm key removal" : "Disconnect key" }}
+              </button>
+            }
+          </div>
+        }
+      </section>
+      <section class="guide">
+        <h2><b>3</b>Verify the connection</h2>
+        <button class="primary" [disabled]="!!testing || busy" (click)="testProvider(p.id)">
+          {{ testing ? "Testing…" : "Test connection" }}
+        </button>
+        @if (testResult[p.id]) {
+          <p role="status">{{ testResult[p.id] }}</p>
+        }
+      </section>
+    }
+  } @else if (dialog === "Review changes") {
+    @if (source(detailId); as r) {
+      <p>Review this worktree patch before applying it to the original project.</p>
+      <pre>{{ r.project }}</pre>
+    }
+    @if (review; as item) {
+      <pre>{{ item.diff || "No changes to display." }}</pre>
+      @if (item.reason) {
+        <p [class.warn]="item.conflict">{{ item.reason }}</p>
+      }
+      @if (!item.conflict && item.diff && item.digest) {
+        <p>Applying changes modifies the local checkout without committing.</p>
+        <div class="row">
+          <button (click)="close()">Decline</button>
+          <button
+            class="primary"
+            [disabled]="busy"
+            (click)="action('runs/' + detailId + '/merge', { digest: item.digest, confirm: true })"
+          >
+            Approve and merge
+          </button>
+        </div>
+      }
+    } @else if (busy) {
+      <p>Checking for conflicts…</p>
+    }
   } @else if (dialog === "Delete agent") {
     <p>Delete {{ agent(detailId)?.name }}? Past runs will remain in history.</p>
-    <button class="danger" [disabled]="busy" (click)="send('agents/' + detailId)">
-      Delete agent
-    </button>
-  } @else if (dialog === "Codex connection") {
-    <p>{{ offline ? "Server disconnected." : data.codex.message }}</p>
-    <small>{{ data.codex.version }}</small>
-    <p>
-      Runs use the local Codex CLI. Workspace writes require approval for each run. Up to two runs
-      can execute at once.
-    </p>
+    <button class="danger" [disabled]="busy" (click)="send('agents/' + detailId)">Delete agent</button>
   } @else if (dialog === "Run details") {
     @if (detail; as r) {
       <div class="runhead row">
@@ -553,8 +808,8 @@
         ><x-icon name="FolderOpen" />{{ r.worktree || r.project || "Default project" }}</small
       >
       <div class="chips">
-        <small>{{ r.model || "Codex default" }}</small><small
-          >{{ r.effort || "Default" }} effort</small
+        <x-provider [id]="r.provider" /><small>{{ r.model || "Default model" }}</small
+        ><small>{{ r.effort || "Default" }} effort</small
         ><small>{{ r.writable ? "Workspace-write" : "Read-only" }}</small>
         @if (r.isolate) {
           <small>Git worktree</small>
@@ -565,6 +820,19 @@
           <x-icon name="ArrowUp" />XENO parent run
         </button>
       }
+      @if (r.sessionId) {
+        <small>Session · {{ r.sessionId }}</small>
+      }
+      @if (r.dependsOn) {
+        @for (dep of r.dependsOn.split(","); track dep) {
+          @if (source(dep); as original) {
+            <button class="lit push" (click)="show('Run details', dep)">
+              Handoff from {{ agent(original.agentId)?.name || "Archived profile"
+              }}<x-icon name="ArrowUp" />
+            </button>
+          }
+        }
+      }
       <label>Task prompt</label>
       <pre class="prompt-view">{{ r.prompt }}</pre>
       @if (delegated.length) {
@@ -572,9 +840,7 @@
         @for (child of delegated; track child.id) {
           <button class="child-run" (click)="show('Run details', child.id)">
             <x-icon name="CornerDownRight" />{{ agent(child.agentId)?.name || "Deleted agent" }}
-            <strong>{{ child.prompt }}</strong><small [class]="child.status">{{
-              child.status
-            }}</small
+            <strong>{{ child.prompt }}</strong><small [class]="child.status">{{ child.status }}</small
             ><x-icon name="ChevronRight" />
           </button>
         }
@@ -606,25 +872,36 @@
         ><small>Cached {{ (r.cachedInputTokens | number) ?? "—" }}</small
         ><small>Out {{ (r.outputTokens | number) ?? "—" }}</small>
       </div>
+      @if (r.status === "completed") {
+        <div class="actions collaboration">
+          @if (r.project) {
+            <button class="secondary" (click)="handoff(r)">
+              <x-icon name="MessagesSquare" />Send handoff
+            </button>
+          }
+          @if (r.worktree && r.writable) {
+            <button
+              class="secondary"
+              (click)="
+                show('Review changes', r.id); action('runs/' + r.id + '/review', undefined, 'GET')
+              "
+            >
+              <x-icon name="GitMerge" />Review changes
+            </button>
+          }
+        </div>
+      }
       <div class="actions row">
         @if (active(r)) {
           <button class="danger" [disabled]="busy" (click)="send('runs/' + r.id + '/cancel', {})">
             <x-icon name="CircleStop" />Cancel run
           </button>
-          @if (system?.canPause && r.status === "running") {
-            <button
-              class="secondary"
-              [disabled]="busy"
-              (click)="send('runs/' + r.id + '/pause', {})"
-            >
+          @if (system?.canPause && supports(provider(r.provider), "pause") && r.status === "running") {
+            <button class="secondary" [disabled]="busy" (click)="send('runs/' + r.id + '/pause', {})">
               <x-icon name="Pause" />Pause
             </button>
           } @else if (r.status === "paused") {
-            <button
-              class="primary"
-              [disabled]="busy"
-              (click)="send('runs/' + r.id + '/resume', {})"
-            >
+            <button class="primary" [disabled]="busy" (click)="send('runs/' + r.id + '/resume', {})">
               <x-icon name="Play" />Resume
             </button>
           }
@@ -633,10 +910,14 @@
             <x-icon name="Trash2" />{{ confirm ? "Confirm deletion" : "Delete" }}
           </button>
           @if (agent(r.agentId)) {
-            @if (r.output) {
+            @if (r.output || r.sessionId) {
               <button
                 class="secondary"
-                title="Draft a follow-up with editable context"
+                [title]="
+                  r.sessionId && r.agentId !== 'xeno'
+                    ? 'Continue provider session'
+                    : 'Draft a follow-up with editable context'
+                "
                 (click)="followUp(r)"
               >
                 <x-icon name="MessageSquare" />Continue
@@ -647,7 +928,7 @@
             </button>
             <button
               class="primary"
-              [disabled]="busy || offline || !data.codex.available"
+              [disabled]="busy || offline || !provider(r.provider)?.available"
               (click)="dispatch(r)"
             >
               <x-icon name="RotateCcw" />Restart
@@ -658,6 +939,9 @@
     } @else {
       <p>Run unavailable.</p>
     }
+  }
+  @if (note) {
+    <p class="lit" role="status">{{ note }}</p>
   }
   @if (error) {
     <p role="alert" class="warn">{{ error }}</p>

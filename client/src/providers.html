@@ -1,0 +1,94 @@
+<div class="row provider-heading">
+  <small>{{ ready }} of {{ providers.length }} ready · Checks use the local runtime</small>
+  <select
+    aria-label="Provider status"
+    [value]="filtered"
+    (change)="filtered = $any($event.target).value"
+  >
+    <option value="">All providers</option>
+    <option value="available">Ready</option>
+    <option value="other">Needs attention</option>
+  </select>
+</div>
+@if (error) {
+  <p class="warn" role="alert">{{ error }}</p>
+}
+<div class="provider-cards">
+  @for (p of visible; track p.id) {
+    <section [attr.data-provider]="p.id">
+      <div class="row">
+        <h2><x-provider [id]="p.id" [compact]="true" />{{ p.name }}</h2>
+        <small [class.lit]="p.available" [class.queued]="!p.available && p.installed"
+          ><i></i>{{ p.available ? p.authenticated===null&&p.id!=='ollama' ? 'Preview' : "Ready" : p.installed ? "Unavailable" : "Not installed" }}</small
+        >
+      </div>
+      <p>{{ p.message }}</p>
+      <dl>
+        <dt>Runtime</dt>
+        <dd>{{ p.installed ? "Installed" : "Not detected" }}</dd>
+        <dt>Version</dt>
+        <dd>{{ p.version || "—" }}</dd>
+        <dt>Authentication</dt>
+        <dd>{{ auth(p) }}</dd>
+        <dt>Recent tokens</dt>
+        <dd>{{ (stats(p.id).total | number) ?? "—" }}</dd>
+      </dl>
+      <details class="catalog">
+        <summary>
+          {{ p.models.length ? p.models.length + " model options" : "Models unavailable" }}
+        </summary>
+        @for (model of p.models; track model.id) {
+          <div>
+            <code>{{ model.id }}</code
+            ><small>{{ model.efforts.join(" · ") }}</small>
+          </div>
+        } @empty {
+          <small>No model list reported.</small>
+        }
+      </details>
+      <div class="chips">
+        @for (cap of p.capabilities; track cap) {
+          <small>{{ labels[cap] || cap }}</small>
+        } @empty {
+          <small>Capabilities unavailable</small>
+        }
+      </div>
+      @if (result[p.id]) {
+        <p class="result" role="status">{{ result[p.id] }}</p>
+      }
+      <div class="provider-links row">
+        <a [href]="p.docs" target="_blank" rel="noopener noreferrer"
+          >Documentation <x-icon name="ExternalLink"
+        /></a>
+        <button (click)="configure.emit(p.id)"><x-icon name="Settings2" />Configure</button>
+      </div>
+      <div class="row provider-actions">
+        <button class="secondary" [disabled]="!!pending" (click)="test.emit(p.id)">
+          <x-icon name="Activity" />{{ pending === p.id ? "Testing…" : "Test connection" }}
+        </button>
+        <button
+          [class.primary]="!p.available"
+          [class.secondary]="p.available"
+          (click)="connect.emit(p.id)"
+        >
+          <x-icon name="Plug" />Connect
+        </button>
+      </div>
+      @if (p.hasKey) {
+        <button class="remove-link" (click)="configure.emit(p.id)">Disconnect key</button>
+      }
+    </section>
+  } @empty {
+    <small>{{
+      checking
+        ? "Checking providers…"
+        : providers.length
+          ? "No matching providers."
+          : "No provider data available."
+    }}</small>
+  }
+</div>
+<p class="note">
+  A dash means the provider did not report a value. Token counts cover visible runs only. Connection
+  tests refresh provider status without starting a task.
+</p>

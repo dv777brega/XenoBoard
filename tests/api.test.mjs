@@ -74,7 +74,10 @@ test('XenoBoard API', async t => {
   await t.test('unique names, instruction delivery, JSON events and persistence', async () => {
     await request('agents', 409, agent)
     await request('agents', 409, { ...agent, name: ' qa ' })
-    assert.deepEqual(await request('agents/' + id, 200), { id, ...agent })
+    assert.deepEqual(await request('agents/' + id, 200), {
+      id, ...agent, provider: 'codex', model: '', effort: '', avatar: '', skills: '', mcp: '',
+      tools: 'default', access: 'ask', minutes: 15, budget: null
+    })
     const submitted = await run(id, 'TEST_PROMPT')
     const done = await waitFor(submitted.id, 'completed')
     assert.equal(done.output.trim(), 'Received instructions and prompt')
@@ -103,6 +106,12 @@ test('XenoBoard API', async t => {
   })
 
   await t.test('parallel workers, queued and running cancellation, deletion guards', async () => {
+    // Exercise the original two-worker configuration explicitly. Fresh stores now default to four.
+    const changed = await fetch(origin + '/api/limits', {
+      method: 'PUT', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ global: 2, providers: {} })
+    })
+    assert.ok(changed.ok)
     const first = await run(id, 'WAIT_FOR_CANCEL one')
     const second = await run(id, 'WAIT_FOR_CANCEL two')
     await Promise.all([first, second].map(r => waitFor(r.id, 'running')))
