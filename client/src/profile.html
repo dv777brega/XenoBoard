@@ -137,14 +137,8 @@
       placeholder="Additional skills or workflow instructions for each task"
     ></textarea>
     @if (supports(provider, "mcp")) {
-      <label for="mcp">MCP servers</label>
-      <input
-        id="mcp"
-        [value]="draft.mcp"
-        (input)="draft.mcp = $any($event.target).value"
-        placeholder="Comma-separated server names"
-      />
-      <small>Use only names of trusted servers already configured in the runtime.</small>
+      <label>MCP servers</label>
+      <p>{{draft.mcp ? draft.mcp.split(':').pop() : "No access"}} · Manage grants on the MCP page after saving this profile.</p>
     } @else {
       <p>This adapter does not expose MCP configuration.</p>
     }

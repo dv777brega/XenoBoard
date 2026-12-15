@@ -23,6 +23,7 @@ export interface Execution {
   isolate: boolean;
 }
 export interface NewRun extends Execution {
+  taskId?: string;
   agentId: string;
   prompt: string;
   provider: string;
@@ -30,6 +31,7 @@ export interface NewRun extends Execution {
   dependsOn: string;
 }
 export interface Run extends NewRun {
+  events?: string;
   id: string;
   status: string;
   output: string;
@@ -115,6 +117,9 @@ export function emptyAgent(): Agent {
   };
 }
 export interface Provider {
+  liveVerified?: boolean;
+  rateLimitedUntil?: string | null;
+  preview?: boolean;
   id: string;
   name: string;
   installed: boolean;

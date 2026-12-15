@@ -1,6 +1,9 @@
 import { Component, ElementRef, ChangeDetectorRef, inject, ViewChild } from '@angular/core';
 import { bootstrapApplication } from '@angular/platform-browser';
 import { DatePipe, DecimalPipe } from '@angular/common';
+import { Workspace } from './workspace';
+import { Hub } from './hub';
+import { Mcp } from './mcp';
 import { Orb } from './orb';
 import { Providers } from './providers';
 import { Profile } from './profile';
@@ -31,6 +34,9 @@ import {
 @Component({
   selector: 'xeno-app',
   imports: [
+    Workspace,
+    Hub,
+    Mcp,
     Providers,
     Profile,
     ProviderBrand,
@@ -43,14 +49,15 @@ import {
   ],
   templateUrl: './app.html',
   host: {
-    '(document:keydown.escape)': 'expanded=false; picker=false',
+    '(document:keydown.escape)': 'dismiss()',
     '(document:click)': 'dismissPicker()',
   },
 })
-class App {
+export class App {
   @ViewChild('modal') modal!: ElementRef<HTMLDialogElement>;
   cd = inject(ChangeDetectorRef);
   data: Dashboard = { agents: [], runs: [], codex: { available: false, message: '', version: '' } };
+  revision = 0;
   loaded = false;
   offline = false;
   busy = false;
@@ -58,11 +65,71 @@ class App {
   expanded = false;
   tabs: { name: string; icon: Icon }[] = [
     { name: 'Overview', icon: 'LayoutDashboard' },
+    { name: 'Workspace', icon: 'SquareTerminal' },
+    { name: 'Tasks', icon: 'Kanban' },
+    { name: 'Messages', icon: 'MessagesSquare' },
+    { name: 'Memory', icon: 'BookOpen' },
+    { name: 'Review', icon: 'FileDiff' },
     { name: 'Agents', icon: 'Bot' },
     { name: 'Runs', icon: 'History' },
     { name: 'Providers', icon: 'Server' },
+    { name: 'MCP', icon: 'Cable' },
   ];
-  tab = 'Overview';
+  tab = this.tabs.find((t) => t.name.toLowerCase() === location.hash.slice(1))?.name ?? 'Overview';
+  collapsed = this.pref('collapsed') === '1';
+  compact = this.pref('compact') === '1';
+  noMotion = this.pref('static') === '1';
+  drawer = false;
+  focusMode = false;
+  sessionRunId = '';
+  pref(key: string) {
+    try {
+      return localStorage.getItem('xeno-' + key);
+    } catch {
+      return null;
+    }
+  }
+  savePref(key: string, value: string | boolean) {
+    try {
+      localStorage.setItem('xeno-' + key, typeof value === 'boolean' ? (value ? '1' : '0') : value);
+    } catch {}
+  }
+  get projectName() {
+    return this.project.split('/').filter(Boolean).at(-1) || this.project || 'Choose project';
+  }
+  openSession(run: Run) {
+    this.close();
+    this.sessionRunId = run.id;
+    this.go('Workspace');
+  }
+  approveRun(body: NewRun) {
+    if (this.busy) return;
+    this.pending = body;
+    this.restart = false;
+    if (body.writable) this.show('Approve workspace write');
+    else this.send('runs', body);
+  }
+  layoutToggle(option: 'collapsed' | 'compact' | 'noMotion') {
+    this[option] = !this[option];
+    this.savePref(option === 'noMotion' ? 'static' : option, this[option]);
+  }
+  toggleRail() {
+    if (matchMedia('(max-width: 1080px)').matches) this.drawer = !this.drawer;
+    else this.layoutToggle('collapsed');
+  }
+  openAgent(a: Agent) {
+    const last = this.data.runs.find((r) => r.agentId === a.id && r.project === this.project);
+    this.select(a);
+    this.sessionRunId = last?.id || 'new-' + a.id;
+    this.go('Workspace');
+  }
+  dismiss() {
+    this.expanded = false;
+    this.picker = false;
+    if (this.dialog) return;
+    this.drawer = false;
+    this.focusMode = false;
+  }
   dialog = '';
   query = '';
   status = '';
@@ -247,6 +314,8 @@ class App {
   chooseProject(dir: Directory) {
     this.sessionId = this.dependsOn = '';
     this.config.project = dir.path;
+    this.drawer = false;
+    this.sessionRunId = '';
     this.config.isolate = false;
     this.config.writable = false;
     this.close();
@@ -261,7 +330,14 @@ class App {
       this.stale = true;
     }
     this.cd.markForCheck();
-    setTimeout(() => this.monitor(), document.hidden ? 10000 : 3000);
+    setTimeout(
+      () => this.monitor(),
+      document.hidden
+        ? 30000
+        : this.tab === 'Overview' || this.dialog === 'System monitor'
+          ? 3000
+          : 15000,
+    );
   }
 
   colors = ['#a78bfa', '#22d3ee', '#34d399', '#fbbf24', '#fb7185', '#60a5fa', '#fb923c'];
@@ -333,6 +409,14 @@ class App {
   }
 
   constructor() {
+    window.addEventListener('hashchange', () => {
+      const tab =
+        this.tabs.find((t) => t.name.toLowerCase() === location.hash.slice(1))?.name ?? 'Overview';
+      if (tab !== this.tab) {
+        this.go(tab, false);
+        this.cd.markForCheck();
+      }
+    });
     this.monitor();
     this.loadProviders();
     setInterval(() => {
@@ -364,8 +448,8 @@ class App {
       if (!document.hidden && this.data.runs.some(active)) this.cd.markForCheck();
     }, 1000);
     const loop = async () => {
-      await this.refresh();
-      setTimeout(loop, document.hidden ? 12000 : this.streamOpen ? 6000 : 1500);
+      if (!document.hidden && !this.streamOpen) await this.refresh();
+      setTimeout(loop, this.streamOpen || document.hidden ? 10000 : 2000);
     };
     loop();
   }
@@ -387,6 +471,7 @@ class App {
       const data: Dashboard = await res.json();
       if (seq === this.seq) {
         this.data = data;
+        this.revision++;
         this.etag = res.headers.get('ETag');
         this.loaded = true;
         this.offline = false;
@@ -399,12 +484,20 @@ class App {
   dismissPicker() {
     this.picker = false;
   }
-  go(tab: string) {
+  go(tab: string, writeHash = true) {
+    this.drawer = false;
+    this.focusMode = false;
+    if (writeHash && this.tab !== tab) location.hash = tab.toLowerCase();
     this.providerFilter = '';
     this.tab = tab;
     this.query = this.status = this.error = '';
     this.expanded = false;
     window.scrollTo(0, 0);
+    requestAnimationFrame(() =>
+      document
+        .querySelector('.mobile-tabs .active')
+        ?.scrollIntoView({ block: 'nearest', inline: 'nearest' }),
+    );
   }
   select(agent: Agent) {
     this.selectedId = agent.id;
@@ -456,7 +549,7 @@ class App {
     }
     this.cd.markForCheck();
   }
-  async request(path: string, body?: unknown, method = body ? 'POST' : 'DELETE') {
+  async request(path: string, body?: unknown, method = body ? 'POST' : 'GET') {
     const res = await fetch('/api/' + path, {
       method,
       headers: { 'Content-Type': 'application/json' },
@@ -484,7 +577,10 @@ class App {
         if (!this.restart) this.sessionId = this.dependsOn = '';
         if (!this.restart) this.continuing = false;
         this.config.writable = false;
-        this.show('Run details', result.id);
+        if (this.tab === 'Workspace') {
+          this.close();
+          this.sessionRunId = result.id;
+        } else this.show('Run details', result.id);
       } else if (path === 'agents') {
         this.select(result);
         this.close();
@@ -498,10 +594,10 @@ class App {
   }
   duplicate(a: Agent) {
     this.show('New agent');
-    this.draft = { ...a, id: '', name: a.name.slice(0, 34) + ' copy' };
+    this.draft = { ...a, mcp: '', id: '', name: a.name.slice(0, 34) + ' copy' };
   }
   exportProfile(a: Agent) {
-    const { id, ...profile } = a;
+    const { id, mcp, ...profile } = a;
     const link = document.createElement('a');
     link.download = a.name.replace(/[^a-zA-Z0-9_-]/g, '_') + '.json';
     link.href = URL.createObjectURL(
@@ -519,7 +615,7 @@ class App {
       const data = JSON.parse(await file.text());
       const draft = emptyAgent();
       for (const key of Object.keys(draft) as (keyof Agent)[]) {
-        if (key === 'id' || !Object.hasOwn(data, key)) continue;
+        if (key === 'id' || key === 'mcp' || !Object.hasOwn(data, key)) continue;
         if (
           typeof data[key] !== typeof draft[key] &&
           !(key === 'budget' && typeof data[key] === 'number')

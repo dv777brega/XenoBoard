@@ -7,6 +7,8 @@
   >
     <option value="">All providers</option>
     <option value="available">Ready</option>
+    <option value="verified">Live verified</option>
+    <option value="preview">Preview integrations</option>
     <option value="other">Needs attention</option>
   </select>
 </div>
@@ -18,9 +20,7 @@
     <section [attr.data-provider]="p.id">
       <div class="row">
         <h2><x-provider [id]="p.id" [compact]="true" />{{ p.name }}</h2>
-        <small [class.lit]="p.available" [class.queued]="!p.available && p.installed"
-          ><i></i>{{ p.available ? p.authenticated===null&&p.id!=='ollama' ? 'Preview' : "Ready" : p.installed ? "Unavailable" : "Not installed" }}</small
-        >
+        <small [class.lit]="runnable(p)" [class.queued]="!runnable(p) && p.installed"><i></i>{{state(p)}}</small>
       </div>
       <p>{{ p.message }}</p>
       <dl>
@@ -30,6 +30,18 @@
         <dd>{{ p.version || "—" }}</dd>
         <dt>Authentication</dt>
         <dd>{{ auth(p) }}</dd>
+        <dt>Execution</dt>
+        <dd>{{runnable(p) ? (p.preview ? "Read-only preview" : "Ready") : "Unavailable"}}</dd>
+        @if(limited(p)){
+          <dt>Retry after</dt><dd>{{p.rateLimitedUntil | date:"medium"}}</dd>
+        }
+        @if(p.window;as limit){
+          <dt>{{limit.type.replaceAll("_"," ")}} limit</dt>
+          <dd>{{limit.utilization === null ? limit.status : (limit.utilization | percent:"1.0-2")}}</dd>
+          @if(limit.reset){
+            <dt>Reported reset</dt><dd>{{limit.reset | date:"medium"}}</dd>
+          }
+        }
         <dt>Recent tokens</dt>
         <dd>{{ (stats(p.id).total | number) ?? "—" }}</dd>
       </dl>
@@ -90,5 +102,6 @@
 </div>
 <p class="note">
   A dash means the provider did not report a value. Token counts cover visible runs only. Connection
-  tests refresh provider status without starting a task.
+  tests refresh provider status without starting a task. Live verification requires successful execution
+  during this server session. Usage windows appear only when supplied by the runtime.
 </p>

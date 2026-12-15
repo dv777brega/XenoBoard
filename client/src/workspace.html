@@ -1,0 +1,463 @@
+<div class="row toolbar">
+  <button
+    class="small"
+    [attr.aria-pressed]="history"
+    aria-label="Session history"
+    title="Session history"
+    (click)="toggle('history')"
+  >
+    <x-icon name="History" />
+  </button>
+  <h1>Workspace</h1>
+  <small [class.lit]="app.streamOpen && !app.offline"
+    ><i></i>{{ app.offline ? "Offline" : app.streamOpen ? "Live" : "Polling" }}</small
+  >
+  <button class="new" (click)="set()"><x-icon name="Plus" />New session</button>
+  <button
+    class="small"
+    aria-label="Toggle terminal"
+    title="Toggle terminal"
+    [attr.aria-pressed]="terminal"
+    (click)="toggle('terminal')"
+  >
+    <x-icon name="PanelBottom" />
+  </button>
+  <button
+    class="small"
+    aria-label="Toggle inspector"
+    title="Toggle inspector"
+    [attr.aria-pressed]="panel"
+    (click)="toggle('panel')"
+  >
+    <x-icon name="PanelRight" />
+  </button>
+  <button
+    class="small"
+    [attr.aria-label]="app.focusMode ? 'Exit fullscreen' : 'Fullscreen session'"
+    title="Fullscreen session"
+    (click)="app.focusMode = !app.focusMode"
+  >
+    <x-icon [name]="app.focusMode ? 'Minimize' : 'Maximize'" />
+  </button>
+</div>
+<div class="panes" [style.--left.px]="left" [style.--right.px]="right" [style.--bottom.px]="bottom">
+  @if (history) {
+    <section class="history side">
+      <div class="row bar">
+        <h2>Sessions</h2>
+        <button
+          class="small"
+          title="Collapse"
+          aria-label="Collapse sessions"
+          (click)="toggle('history')"
+        >
+          <x-icon name="PanelLeft" />
+        </button>
+      </div>
+      <div class="inset">
+        <input
+          aria-label="Search sessions"
+          placeholder="Search sessions…"
+          [value]="filter"
+          (input)="filter = $any($event.target).value"
+        />
+        <label class="check"
+          ><input
+            type="checkbox"
+            [checked]="allProjects"
+            (change)="allProjects = $any($event.target).checked"
+          />All projects</label
+        >
+      </div>
+      <div class="scroll">
+        @for (s of sessions; track s.id) {
+          <button class="item" [class.chosen]="s.id === run?.id" (click)="set(s)">
+            <span
+              ><i [class]="s.status"></i
+              ><strong [style.color]="app.agent(s.agentId)?.color">{{
+                app.agent(s.agentId)?.name || "Archived agent"
+              }}</strong
+              ><small>{{ s.createdAt | date: "MMM d" }}</small></span
+            >
+            <strong>{{ s.prompt }}</strong>
+            <small
+              ><x-provider [id]="s.provider" [compact]="true" />{{ s.status }} ·
+              {{ app.duration(s) }}</small
+            >
+          </button>
+        } @empty {
+          <p>{{ filter ? "No matching sessions." : "No runs yet for this project." }}</p>
+        }
+      </div>
+    </section>
+    <button
+      class="divider"
+      aria-label="Resize session history"
+      (pointerdown)="drag($event, 'left')"
+      (keydown.arrowleft)="resize('left', left - 20)"
+      (keydown.arrowright)="resize('left', left + 20)"
+    ></button>
+  }
+  <div class="center">
+    <section class="thread">
+      <div class="bar row">
+        @if (run; as r) {
+          <span class="who" [style.color]="agent?.color"
+            ><x-icon [name]="app.icon(agent)" /><strong>{{
+              agent?.name || "Archived agent"
+            }}</strong></span
+          >
+          <small [class]="r.status"><i></i>{{ r.status }}</small>
+          <button
+            class="small"
+            title="Run details"
+            aria-label="Run details"
+            (click)="app.show('Run details', r.id)"
+          >
+            <x-icon name="Settings2" />
+          </button>
+          <button
+            class="small"
+            title="Export transcript"
+            aria-label="Export transcript"
+            (click)="export(r)"
+          >
+            <x-icon name="Download" />
+          </button>
+          @if (active(r)) {
+            @if (
+              app.system?.canPause &&
+              supports(app.provider(r.provider), "pause") &&
+              r.status === "running"
+            ) {
+              <button
+                title="Pause"
+                aria-label="Pause"
+                [disabled]="app.busy"
+                (click)="app.send('runs/' + r.id + '/pause', {})"
+              >
+                <x-icon name="Pause" />
+              </button>
+            } @else if (r.status === "paused") {
+              <button
+                title="Resume"
+                aria-label="Resume"
+                [disabled]="app.busy"
+                (click)="app.send('runs/' + r.id + '/resume', {})"
+              >
+                <x-icon name="Play" />
+              </button>
+            }
+            <button
+              class="failed"
+              aria-label="Cancel run"
+              title="Cancel run"
+              [disabled]="app.busy"
+              (click)="app.send('runs/' + r.id + '/cancel', {})"
+            >
+              <x-icon name="CircleStop" />
+            </button>
+          } @else if (!archived) {
+            <button
+              title="Restart"
+              aria-label="Restart"
+              [disabled]="app.busy || !runtime?.available"
+              (click)="app.dispatch(r)"
+            >
+              <x-icon name="RotateCcw" />
+            </button>
+          }
+        } @else {
+          <h2><x-icon name="MessageSquare" />New session</h2>
+        }
+      </div>
+      @if (run; as r) {
+        <div class="tabs">
+          <button [class.lit]="mode === 'Conversation'" (click)="mode = 'Conversation'">
+            Conversation
+          </button>
+          <button [class.lit]="mode === 'Tools'" (click)="mode = 'Tools'">
+            Tools {{ events.length }}
+          </button>
+          @if (r.worktree && r.writable && r.status === "completed") {
+            <button [class.lit]="mode === 'Diff'" (click)="diff()">Diff</button>
+          }
+          <input
+            aria-label="Search transcript"
+            [value]="search"
+            (input)="search = $any($event.target).value"
+            placeholder="Search transcript…"
+            type="search"
+            maxlength="160"
+          />
+        </div>
+        <div class="transcripts">
+          @if (mode === "Tools") {
+            <div class="toolbox scroll">
+              @for (e of events; track $index) {
+                @if (
+                  !search ||
+                  (e.name + " " + e.path + " " + e.text).toLowerCase().includes(search.toLowerCase())
+                ) {
+                  <details [class.failed]="e.type === 'error' || e.type === 'permission'">
+                    <summary>
+                      <x-icon [name]="eventIcon(e.type)" /><b>{{ e.name || e.type }}</b
+                      ><strong>{{ e.path || e.type }}</strong>
+                    </summary>
+                    <pre>{{ e.text || e.path || e.type }}</pre>
+                  </details>
+                }
+              } @empty {
+                <p>No structured tool events recorded. Check the terminal for command output.</p>
+              }
+            </div>
+          } @else if (mode === "Diff") {
+            @if (patch; as p) {
+              <x-transcript mode="Diff" [text]="p.diff || p.reason" [query]="search" />
+            } @else if (waiting) {
+              <p>Loading changes…</p>
+            }
+          } @else {
+            @for (key of [r.id]; track key) {
+              <x-transcript
+                mode="Conversation"
+                [text]="
+                  r.output || (active(r) ? 'Waiting for provider output…' : 'No message recorded.')
+                "
+                [name]="agent?.name || 'Archived agent'"
+                [prompt]="r.prompt"
+                [error]="r.error"
+                [query]="search"
+              />
+            }
+          }
+        </div>
+      } @else {
+        <div class="start">
+          <h2>Choose an agent</h2>
+          <p>Start in {{ app.projectName }} with a saved profile or delegate to XENO.</p>
+          <div class="tiles">
+            @for (a of [coordinator, ...app.agents]; track a.id) {
+              <button
+                [class.chosen]="agent?.id === a.id"
+                [style.--accent]="a.color"
+                (click)="set(undefined, a)"
+              >
+                <x-icon [name]="app.icon(a)" /><strong>{{ a.name }}</strong
+                ><small>{{ a.role }}</small>
+              </button>
+            }
+          </div>
+        </div>
+      }
+      @if (message || (app.error && !app.dialog)) {
+        <p class="warn">{{ message || app.error }}</p>
+      }
+      @if (!run || !active(run)) {
+        @if (!archived && agent) {
+          <div class="reply">
+            <div class="context row">
+              @if (!run) {
+                @if (agent === coordinator) {
+                  <select
+                    aria-label="Coordinator provider"
+                    [value]="app.planner"
+                    (change)="app.planner = $any($event.target).value; model = ''; effort = ''"
+                  >
+                    @for (p of app.providers; track p.id) {
+                      @if (supports(p, "coordinator")) {
+                        <option [value]="p.id">{{ p.name }}</option>
+                      }
+                    }
+                  </select>
+                } @else {
+                  <x-provider [id]="agent.provider" />
+                }
+                <select
+                  aria-label="Session model"
+                  [value]="model"
+                  (change)="model = $any($event.target).value; effort = ''"
+                >
+                  <option value="">Default model</option>
+                  @for (m of runtime?.models; track m.id) {
+                    <option [value]="m.id">{{ m.id }}</option>
+                  }
+                </select>
+                @if (efforts.length) {
+                  <select
+                    aria-label="Session reasoning"
+                    [value]="effort"
+                    (change)="effort = $any($event.target).value"
+                  >
+                    <option value="">Default effort</option>
+                    @for (e of efforts; track e) {
+                      <option [value]="e">{{ e }}</option>
+                    }
+                  </select>
+                }
+              } @else {
+                <small>{{
+                  native ? "Continue native session" : "New run with excerpts from this task and reply"
+                }}</small>
+              }
+            </div>
+            <textarea
+              aria-label="Session input"
+              [placeholder]="run ? 'Write a follow-up…' : 'Describe your task…'"
+              [value]="prompt"
+              (input)="prompt = $any($event.target).value; message = ''"
+              maxlength="8000"
+              (keydown.control.enter)="submit()"
+              (keydown.meta.enter)="submit()"
+            ></textarea>
+            <div class="controls">
+              <label class="check"
+                ><input
+                  type="checkbox"
+                  [disabled]="!writable"
+                  [checked]="writable && write"
+                  (change)="write = $any($event.target).checked"
+                />Workspace-write</label
+              >
+              @if (!native) {
+                <label class="check"
+                  ><input
+                    type="checkbox"
+                    [checked]="isolate"
+                    (change)="isolate = $any($event.target).checked"
+                  />Git worktree</label
+                >
+              }
+              @if (!runtime?.available) {
+                <button class="lit" (click)="app.go('Providers')">Connect</button>
+              } @else {
+                <button
+                  class="primary"
+                  title="Send (Ctrl+Enter)"
+                  [disabled]="app.busy || !prompt.trim() || !working || app.offline"
+                  (click)="submit()"
+                >
+                  <x-icon name="Send" />Send
+                </button>
+              }
+            </div>
+          </div>
+        } @else {
+          <p>This profile is archived or has changed providers.</p>
+        }
+      } @else {
+        <small class="running-note">Input becomes available after this run finishes.</small>
+      }
+    </section>
+    @if (terminal && run; as r) {
+      <button
+        class="divider horizontal"
+        aria-label="Resize terminal"
+        (pointerdown)="drag($event, 'bottom')"
+        (keydown.arrowup)="resize('bottom', bottom + 20)"
+        (keydown.arrowdown)="resize('bottom', bottom - 20)"
+      ></button>
+      <section class="console">
+        <div class="bar row">
+          <h2><x-icon name="Terminal" />Terminal</h2>
+          @if (r.terminal) {
+            <button aria-label="Copy terminal" (click)="app.copy(r.terminal)">
+              <x-icon [name]="app.copied ? 'Check' : 'Copy'" />
+            </button>
+          }
+          <button class="small" aria-label="Collapse terminal" (click)="toggle('terminal')">
+            <x-icon name="ChevronDown" />
+          </button>
+        </div>
+        @for (key of [r.id]; track key) {
+          <x-transcript
+            mode="Terminal"
+            [text]="r.terminal || 'No command output recorded.'"
+            [query]="search"
+          />
+        }
+      </section>
+    }
+  </div>
+  @if (panel) {
+    <button
+      class="divider"
+      aria-label="Resize inspector"
+      (pointerdown)="drag($event, 'right')"
+      (keydown.arrowleft)="resize('right', right + 20)"
+      (keydown.arrowright)="resize('right', right - 20)"
+    ></button>
+    <section class="inspector side">
+      <div class="row bar">
+        <h2>Inspector</h2>
+        <button class="small" aria-label="Collapse inspector" (click)="toggle('panel')">
+          <x-icon name="PanelRight" />
+        </button>
+      </div>
+      <div class="scroll inset">
+        <label>Working directory</label>
+        <div class="path">{{ working }}</div>
+        @if (run; as r) {
+          <label>Runtime</label>
+          <x-provider [id]="r.provider" />
+          <div class="metrics">
+            <small>Model</small><b>{{ r.model || "Provider default" }}</b> <small>Effort</small
+            ><b>{{ r.effort || "Default" }}</b> <small>Permissions</small
+            ><b>{{ r.writable ? "Workspace-write" : "Read-only" }}</b> <small>Duration</small
+            ><b>{{ app.duration(r) }}</b> <small>Started</small
+            ><b>{{ (r.startedAt | date: "MMM d, HH:mm") || "—" }}</b>
+          </div>
+          <label>Token usage</label>
+          <div class="metrics">
+            <small>Input</small><b>{{ (r.inputTokens | number) ?? "—" }}</b> <small>Cached</small
+            ><b>{{ (r.cachedInputTokens | number) ?? "—" }}</b> <small>Output</small
+            ><b>{{ (r.outputTokens | number) ?? "—" }}</b>
+          </div>
+          <label>Activity</label>
+          <button class="route" (click)="mode = 'Tools'">
+            <x-icon name="Wrench" />Tool events <b>{{ events.length }}</b>
+          </button>
+          @if (r.worktree && r.writable && r.status === "completed") {
+            <button class="route" (click)="diff()"><x-icon name="FileDiff" />Worktree changes</button>
+            <button
+              class="route"
+              (click)="
+                app.show('Review changes', r.id);
+                app.action('runs/' + r.id + '/review', undefined, 'GET')
+              "
+            >
+              <x-icon name="GitMerge" />Review patch
+            </button>
+          }
+          @if (r.status === "completed") {
+            <button class="route" (click)="app.handoff(r)">
+              <x-icon name="MessagesSquare" />Send handoff
+            </button>
+          }
+          @for (e of events; track $index) {
+            @if (e.type === "file" && e.path) {
+              <small class="path"><x-icon name="FileCode2" />{{ e.path }}</small>
+            }
+          }
+          @if (r.parentId && app.source(r.parentId); as parent) {
+            <button class="route" (click)="set(parent)"><x-icon name="ArrowUp" />Parent task</button>
+          }
+          @for (child of app.data.runs; track child.id) {
+            @if (child.parentId === r.id) {
+              <button class="route" (click)="set(child)">
+                <x-icon name="CornerDownRight" />{{ app.agent(child.agentId)?.name }} ·
+                {{ child.status }}
+              </button>
+            }
+          }
+        } @else {
+          <label>Session defaults</label>
+          <p>Read-only until you request write access. Each write run requires approval.</p>
+          <button class="route" (click)="app.show('Project directory')">
+            <x-icon name="FolderOpen" />Choose project
+          </button>
+        }
+      </div>
+    </section>
+  }
+</div>

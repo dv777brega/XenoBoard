@@ -499,3 +499,9 @@ x-provider x-icon svg {
     display: none;
   }
 }
+.provider-cards section > .row:first-child {flex-wrap:wrap}
+.provider-cards p {overflow-wrap:anywhere}
+.provider-cards dl {display:grid}
+.provider-cards dl dt {text-transform:none;letter-spacing:normal}
+.provider-cards dl dt::first-letter {text-transform:uppercase}
+.provider-cards .chips {margin-top:8px}

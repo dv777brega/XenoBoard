@@ -1,0 +1,143 @@
+@if(error&&!modal){<div role="alert" class="warn">{{error}} <button (click)="error=''">Dismiss</button></div>}
+@if(app.tab==='Review'){
+  <x-review-page [app]="app" [messages]="store.messages" [project]="project" (changed)="load()"/>
+}@else{
+<div class="tools">
+ @if(app.tab==='Tasks'){
+  <div class="segment">
+   @for(v of ['Board','List','Graph'];track v){
+   <button [class.on]="view===v" (click)="view=v"><x-icon [name]="v==='Board'?'Kanban':v==='List'?'Rows3':'Workflow'"/>{{v}}</button>}
+  </div>
+ }
+ <input type="search" [placeholder]="'Search '+app.tab.toLowerCase()" aria-label="Search project records" [value]="query" (input)="query=$any($event.target).value">
+ <select aria-label="Filter project records" [value]="filter" (change)="filter=$any($event.target).value">
+  <option value="">All {{app.tab==='Tasks'?'providers':app.tab==='Memory'?'categories':'messages'}}</option>
+  @if(app.tab==='Tasks'){@for(p of app.providers;track p.id){<option [value]="p.id">{{p.name}}</option>}}
+  @else{@for(k of (app.tab==='Memory'?categories:kinds);track k){<option [value]="k">{{k}}</option>}}
+ </select>
+ <div class="spacer"></div>
+ @if(app.tab==='Tasks'){<button class="primary" (click)="edit()"><x-icon name="Plus"/>New task</button>}
+ @if(app.tab==='Memory'){<button class="primary" (click)="remember()"><x-icon name="Plus"/>New entry</button>}
+ @if(app.tab==='Messages'){<button class="secondary" (click)="limit()"><x-icon name="Settings2"/>Delegation limits</button>}
+</div>
+}
+@if(app.tab==='Tasks'){
+ <div class="dropbar" [class.target]="drag">
+  <small><x-icon name="CornerDownRight"/>Drop a task to assign</small>
+  @for(a of agents;track a.id){
+   <button [style.--accent]="a.color" (dragover)="$event.preventDefault()" (drop)="drop(a)" (click)="edit();draft.agentId=a.id" [title]="'New task for '+a.name"><i></i>{{a.name}}</button>
+  }
+ </div>
+ @if(view==='Graph'){
+  <section class="graph">
+   @for(level of levels;track $index;let idx=$index){
+    <div class="tier">
+     <small>{{idx===0?'Starting tasks':'Depends on earlier tasks'}} • {{idx+1}}</small>
+     @for(t of level;track t.id){
+      <button (click)="edit(t)" [attr.data-state]="t.status">
+       @for(parent of parents(t);track parent.id){<span class="link"><x-icon name="CornerDownRight"/>{{parent.title}}</span>}
+       <strong>{{t.title}}</strong><small>{{agentName(t.agentId)}} · {{t.status}}</small>
+      </button>
+     }
+    </div>
+    @if(idx+1<levels.length){<x-icon name="ArrowRight"/>}
+   }@empty{<p>Create a task and select its dependencies to see their execution order.</p>}
+  </section>
+ }@else{
+ <div class="board" [class.list]="view==='List'">
+  @for(group of lanes;track group.name){
+   <section class="lane" [style.--accent]="group.color">
+    <div class="lane-title"><i></i>{{group.name}} <b>{{lane(group.states).length}}</b>
+    @if(group.name==='Backlog'){<button aria-label="Add to backlog" (click)="edit()"><x-icon name="Plus"/></button>}</div>
+    @for(t of lane(group.states);track t.id){
+     <article [draggable]="!active(t)" (dragstart)="drag=t.id;$event.dataTransfer?.setData('text/plain',t.id)" (dragend)="drag=''">
+      <div class="statusline"><strong [attr.data-priority]="t.priority">{{t.priority}}</strong><small [attr.data-state]="t.status">{{t.status}}</small></div>
+      <button class="title" (click)="edit(t)">{{t.title}}</button>
+      <div class="assignee" [style.--accent]="app.agent(t.agentId)?.color||'#8894a9'"><i></i>{{agentName(t.agentId)}} <small>{{app.agent(t.agentId)?.provider}}</small></div>
+      @if(t.dependencies){<small class="link" [class.warn]="blocked(t)"><x-icon name="GitBranch"/>{{parents(t).length}} dependencies · {{blocked(t)?'Blocked':'Ready'}}</small>}
+      <div class="actions">
+       @if(run(t.runId)){<button (click)="openRun(t.runId)">Session</button>}
+       @if(active(t)){<button (click)="cancel(t)" class="stop">Cancel</button>}
+       @else if(t.status==='reviewing'){
+        <button (click)="app.go('Review')">Review</button><button class="start" (click)="stage(t,'completed')">Complete</button>
+       }@else if(t.status!=='completed'){
+        @if(!t.agentId){<button (click)="edit(t)">Assign</button>}
+        @else{<button class="start" [disabled]="busy||blocked(t)||app.busy||!app.agent(t.agentId)" (click)="launch(t)"><x-icon name="Play"/>{{t.status==='failed'||t.status==='cancelled'?'Retry':t.writable?'Approve & run':'Run'}}</button>}
+       }
+       <button [attr.aria-label]="'Details for '+t.title" (click)="edit(t)"><x-icon name="ChevronRight"/></button>
+      </div>
+     </article>
+    }@empty{<div class="empty-slot">{{query||filter?'No matches':group.name==='Backlog'?'Add a task to start':'No tasks'}}</div>}
+   </section>
+  }
+ </div>
+ }
+}
+@if(app.tab==='Memory'){
+ <p class="hint">Each run receives up to three matching project notes, with a maximum of 500 characters each. User instructions are always eligible.</p>
+ <div class="notes">
+ @for(e of entries;track e.id){
+  <section><div class="row"><small class="tag">{{e.category}}</small><button (click)="remember(e)" [attr.aria-label]="'Edit '+e.title"><x-icon name="Pencil"/></button></div>
+  <h2>{{e.title}}</h2><p>{{e.text}}</p>
+  <small>{{agentName(e.source)}} · {{e.updatedAt|date:'MMM d, HH:mm'}} @if(run(e.runId)){<button (click)="openRun(e.runId)">Source run</button>}</small></section>
+ }@empty{<section class="emptybox"><x-icon name="BookOpen"/><h2>{{store.memory.length?'No matching entries':'No project notes yet'}}</h2><p>Record a decision or save a completed agent response for future tasks.</p><button class="secondary" (click)="remember()">Add memory</button></section>}
+ </div>
+}
+@if(app.tab==='Messages'){
+ <div class="conversation"><section class="feed">
+  <div class="row"><h2>Communication timeline</h2><small>{{messages.length}} messages</small></div>
+  @for(m of messages;track m.id){
+    <article class="message" [style.--accent]="app.agent(m.from)?.color||'#75aaef'">
+      <div class="meta-line"><i></i><strong>{{agentName(m.from)}}</strong><x-icon name="ArrowRight"/>{{agentName(m.to)}} <small class="tag">{{m.kind}}</small><time>{{m.createdAt|date:'MMM d, HH:mm:ss'}}</time></div>
+      <p>{{m.text}}</p>
+      <div class="msgactions">@if(run(m.runId)){<button (click)="openRun(m.runId)">View session</button>}
+      @if(m.from!=='user'&&app.agent(m.from)){<button (click)="to=m.from;link=m.runId;kind='answer';messageBox.focus()">Reply</button>}</div>
+    </article>
+  }@empty{<p class="hint">Assignments, handoffs, progress and replies will appear here when work begins.</p>}
+ </section>
+ <section class="compose"><h2><x-icon name="Send"/>Send a note</h2>
+ <label for="to">Recipient</label><select id="to" [value]="to" (change)="to=$any($event.target).value"><option value="">Choose an agent</option>@for(a of agents;track a.id){<option [value]="a.id">{{a.name}}</option>}</select>
+ <label for="kind">Message type</label><select id="kind" [value]="kind" (change)="kind=$any($event.target).value">@for(k of kinds;track k){<option [value]="k">{{k}}</option>}</select>
+ <label for="link">Related run</label><select id="link" [value]="link" (change)="link=$any($event.target).value"><option value="">No linked run</option>@for(r of runs;track r.id){<option [value]="r.id">{{r.prompt.slice(0,65)}}</option>}</select>
+ <label for="body">Message</label><textarea #messageBox id="body" maxlength="4000" rows="5" [value]="text" (input)="text=$any($event.target).value"></textarea>
+ <p class="hint">The next run for this agent can read its three most recent notes. Sending does not start a job.</p>
+ <button class="primary" (click)="post()" [disabled]="!to||!text.trim()||busy">Send message</button></section></div>
+}
+<dialog #editor (cancel)="close()">
+ <div class="row"><h2>{{modal==='task'?(draft.id?'Task details':'New task'):modal==='entry'?(memo.id?'Edit entry':'New entry'):'Delegation limits'}}</h2><button aria-label="Close editor" (click)="close()"><x-icon name="X"/></button></div>
+ <form (submit)="$event.preventDefault();save()">
+ @if(modal==='task'){
+  <fieldset [disabled]="active(draft)">
+   <label for="task-title">Title</label><input id="task-title" required maxlength="160" [value]="draft.title" (input)="draft.title=$any($event.target).value">
+   <label for="task-prompt">Task instructions</label><textarea id="task-prompt" required maxlength="8000" [value]="draft.prompt" (input)="draft.prompt=$any($event.target).value"></textarea>
+   <div class="pair"><div><label for="assign">Assign to</label><select id="assign" [value]="draft.agentId" (change)="draft.agentId=$any($event.target).value"><option value="">Unassigned</option>@for(a of agents;track a.id){<option [value]="a.id">{{a.name}}</option>}</select></div>
+   <div><label for="priority">Priority</label><select id="priority" [value]="draft.priority" (change)="draft.priority=$any($event.target).value">@for(k of priorities;track k){<option [value]="k">{{k}}</option>}</select></div></div>
+   <div class="checks"><label><input type="checkbox" [checked]="draft.writable" (change)="draft.writable=$any($event.target).checked">Workspace-write</label><label><input type="checkbox" [checked]="draft.isolate" (change)="draft.isolate=$any($event.target).checked">Git worktree</label></div>
+   @if(store.tasks.length>(draft.id?1:0)){
+    <details><summary>Dependencies ({{parents(draft).length}})</summary>
+    @for(t of store.tasks;track t.id){@if(t.id!==draft.id){<label><input type="checkbox" [checked]="draft.dependencies.split(',').includes(t.id)" (change)="toggle(t.id)">{{t.title}}</label>}}</details>
+   }
+  </fieldset>
+  @if(draft.id){
+   <label>Task history</label><div class="history">@for(h of transitions;track $index){<small>{{h.at|date:'MMM d HH:mm:ss'}} · {{h.status}} @if(run(h.runId)){<button type="button" (click)="openRun(h.runId)">Session</button>}</small>}</div>
+   @if(!active(draft)&&draft.status!=='backlog'){<p class="hint">Saving edits returns this task to Backlog and retains its run history.</p>}
+  }
+ }@else if(modal==='entry'){
+  <label for="source">From completed response</label>
+  <select id="source" [value]="memo.runId" (change)="summary($any($event.target).value)"><option value="">Manual note</option>@for(r of runs;track r.id){@if(r.status==='completed'){<option [value]="r.id">{{r.prompt.slice(0,70)}}</option>}}</select>
+  <label for="category">Category</label><select id="category" [value]="memo.category" (change)="memo.category=$any($event.target).value">@for(k of categories;track k){<option [value]="k">{{k}}</option>}</select>
+  <label for="note-title">Title</label><input id="note-title" required maxlength="160" [value]="memo.title" (input)="memo.title=$any($event.target).value">
+  <label for="note-text">Content</label><textarea id="note-text" required maxlength="8000" rows="7" [value]="memo.text" (input)="memo.text=$any($event.target).value"></textarea>
+ }@else if(modal==='limits'){
+  <label for="depth">Delegation depth</label><select id="depth" [value]="guards.depth" (change)="guards.depth=+$any($event.target).value"><option value="0">Off</option><option value="1">One level</option></select>
+  <label for="executions">Executions per plan including XENO (1–5)</label><input id="executions" required type="number" min="1" max="5" [value]="guards.executions" (input)="guards.executions=+$any($event.target).value">
+  <label for="messages">Agent notes per execution (1–100)</label><input id="messages" required type="number" min="1" max="100" [value]="guards.messages" (input)="guards.messages=+$any($event.target).value">
+ }
+ @if(error){<p class="warn" role="alert">{{error}}</p>}
+ <div class="row foot">
+ @if(modal==='entry'&&memo.id){<button class="stop" type="button" (click)="deleteEntry()">{{remove?'Confirm removal':'Delete entry'}}</button>}
+ @if(modal==='task'&&['backlog','awaiting approval'].includes(draft.status)&&draft.id){<button type="button" class="stop" (click)="cancelDraft()">Cancel task</button>}
+ @if(modal!=='task'||!active(draft)){<button class="primary" [disabled]="busy">{{modal==='task'?(draft.id?'Save task':'Create task'):modal==='entry'?'Save entry':'Save limits'}}</button>}
+ </div>
+ </form>
+</dialog>

@@ -1,0 +1,81 @@
+<div class="row summary">
+  <span><x-icon name="ShieldCheck"/>Model Context Protocol</span>
+  <small>{{catalog?.servers?.length ?? 0}} trusted servers · {{enabled}} profiles with grants</small>
+</div>
+@if(error||catalog?.error){<p class="warn" role="alert">{{error||catalog?.error}}</p>}
+<div class="mcp-grid">
+<section>
+  <div class="row"><h2><x-icon name="Server"/>Trusted servers</h2><small>Loopback HTTP</small></div>
+  <p>Only endpoints declared by the local operator are eligible. Opening this page validates configuration without contacting a server.</p>
+  @if(catalog){
+    @for(s of catalog.servers; track s.name){
+      <article>
+        <div class="row"><b>{{s.name}}</b><small class="lit">Configuration valid</small></div>
+        <code>{{s.url}}</code>
+        <div class="chips">@for(tool of s.tools;track tool){<small>{{tool}}</small>}</div>
+      </article>
+    }@empty{
+      <article class="blank">
+        <x-icon name="Plug"/>
+        <b>No trusted servers configured</b>
+        <p>Grant access after your operator configures a trusted, read-only server.</p>
+      </article>
+    }
+    <details [open]="!catalog.servers.length">
+      <summary>How to add a trusted server</summary>
+      <p>Set <code>XENO_MCP_SERVERS</code> in the XenoBoard service environment and restart the service. Use a JSON array like this example.</p>
+      <pre>{{example}}</pre>
+      <p>Use only trusted local services on 127.0.0.1, ports 1024–65535. List exact read-only tools. Do not include credentials. XenoBoard does not install or launch servers.</p>
+    </details>
+  }
+</section>
+<section>
+  <h2><x-icon name="ShieldCheck"/>Agent permissions</h2>
+  <p>Only Claude Code profiles with default tools can receive grants. A server may receive project content. Grant access only if you trust its tools and data handling.</p>
+  @if(profiles.length){
+    <label for="mcp-profile">Claude Code profile</label>
+    <select id="mcp-profile" [value]="selected" (change)="choose($any($event.target).value)" [disabled]="busy">
+      @if(!agent){<option value="">Choose a profile</option>}
+      @for(a of profiles;track a.id){<option [value]="a.id">{{a.name}}</option>}
+    </select>
+    @if(agent;as a){
+      <p>Current access · {{attached(a).join(', ')||'None'}}</p>
+      @if(a.mcp&&!a.mcp.startsWith(catalog?.digest+':')){<p class="warn">The allowlist changed. Approve again or revoke access before running.</p>}
+      @if(a.tools==='files'){<p class="warn">This profile accepts file tools only.</p>}
+      @if(!review){
+        @for(s of catalog?.servers;track s.name){
+          <label class="grant">
+            <input type="checkbox" [checked]="pending.includes(s.name)" [disabled]="busy || a.tools==='files' || (!pending.includes(s.name)&&pending.length>=8)" (change)="toggle(s.name)"/>
+            <b>{{s.name}}</b><small>{{s.tools.join(', ')}}</small>
+          </label>
+        }
+        <div class="actions">
+          @if(a.mcp){<button class="danger" (click)="pending=[];review=true">Revoke all</button>}
+          @if(pending.length){<button class="primary" (click)="review=true">Review permissions</button>}
+        </div>
+      }@else{
+        <article>
+          <b>{{pending.length ? 'Approve access for ' : 'Revoke access for '}}{{a.name}}?</b>
+          @for(s of picked;track s.name){
+            <code>{{s.url}}</code><p>{{s.tools.join(', ')}}</p>
+          }
+          <p>Changes apply to future runs, including delegated tasks. Running sessions keep their existing permissions.</p>
+          <div class="actions"><button [disabled]="busy" (click)="choose(a.id)">Cancel</button>
+          <button [disabled]="busy" class="primary" (click)="save()">{{pending.length?'Approve access':'Confirm revocation'}}</button></div>
+        </article>
+      }
+    }
+  }@else{
+    <button class="secondary" (click)="app.go('Agents')">Manage agent profiles<x-icon name="ArrowRight"/></button>
+  }
+  @if(notice){<p class="lit" role="status">{{notice}}</p>}
+</section>
+</div>
+<section>
+  <h2>Provider support</h2>
+  <div class="support">
+    @for(p of app.providers;track p.id){
+      <div><x-provider [id]="p.id"/><small>{{p.id==='claude' ? (p.available?'Trusted HTTP':'Requires connected CLI'):'Unavailable'}}</small></div>
+    }
+  </div>
+</section>
