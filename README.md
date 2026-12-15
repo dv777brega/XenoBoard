@@ -29,7 +29,7 @@ Open **Providers → Connect**. Use the official sign-in command below, or launc
 | [Kimi CLI](https://moonshotai.github.io/kimi-cli/en/reference/kimi-command.html) | `uv tool install kimi-cli`, then `kimi login` | Read-only preview for the Python CLI |
 | [Ollama](https://docs.ollama.com/capabilities/tool-calling) | Start `ollama serve`, then `ollama pull qwen3:8b` and select a local model reporting tool support | Local list, read and approved file replacement tools. No shell or native session |
 
-Claude, Gemini and Copilot accept your own supported key in the wizard. The server writes keys to the desktop Secret Service through `secret-tool`. A locked or missing keyring blocks key storage. Disconnect removes only that key. Use each native CLI to manage its own login. Never enter session cookies or OAuth credentials. The Claude subscription flow stays in the unmodified CLI. Preview runtimes require Linux Bubblewrap and a home under /home. Their local login state is unknown. A headless CLI or organizational policy can still prevent execution. Model aliases are suggestions where a live catalog is unavailable. Custom MCP launch configuration is disabled. Skills are additional instructions.
+Claude, Gemini and Copilot accept your own supported key in the wizard. The server writes keys to the desktop Secret Service through `secret-tool`. A locked or missing keyring blocks key storage. Disconnect removes only that key. Use each native CLI to manage its own login. Never enter session cookies or OAuth credentials. The Claude subscription flow stays in the unmodified CLI. Preview runtimes require Linux Bubblewrap and a home under /home. Their local login state is unknown. A headless CLI or organizational policy can still prevent execution. Model aliases are suggestions where a live catalog is unavailable. MCP access requires an operator allowlist and a per-profile grant. Skills are additional instructions.
 
 **Handoffs** send the prior public result and a bounded review patch where available to the receiving provider. Review source and destination before sharing project data. The timeline links dependent runs. Failed or cancelled predecessors block dependent work. Review a completed writable worktree with **Review changes**. Approval applies a matching text patch to a clean source checkout without committing. Changed patches, conflicting edits, sensitive files and oversized patches require fresh or manual review.
 
@@ -81,3 +81,25 @@ npm --prefix tests run browser
 ```
 
 To test the actual signed-in account, start XenoBoard and run `node scripts/verify-live.mjs`. This intentionally spends Codex quota and approves a writable delegated task for a temporary Git project. It verifies that a real agent edits code and runs tests in a detached worktree while the original repository stays clean. It leaves the run history and worktree for inspection.
+
+## Development workspace
+
+- **Workspace** follows live runs and opens saved sessions. Search or export the transcript, inspect tools and command output, or expand the session to fullscreen. Older runs retain their recorded text but may lack structured events. No provider accepts arbitrary keyboard input into a running process through this interface.
+- **Tasks** saves work before dispatch. Assign an agent, set dependencies and priority, then launch when prerequisites are complete. Board, list and graph share the same project records. Priority describes the card and does not preempt running jobs. Review successful writes separately from accepting a patch.
+- **Messages** shows assignments, progress, handoffs and public messages. Addressed notes enter the recipient's next prompt. Messages never launch jobs. Project limits bound delegation depth, executions per plan and agent messages per run.
+- **Memory** stores editable project notes. Up to three matching entries (including eligible instructions) and the last three direct notes are included as untrusted context, with each body limited to 500 characters. Keep secrets out of shared notes.
+- **Review** compares project changes and isolated worktrees. Check command output and exit codes for test evidence. Reopen the diff if it changed before approving. Patch approval and task completion are independent.
+- **Providers** distinguishes runtime detection from execution evidence. Live verification is scoped to this service process. Missing token counts and quota windows mean the runtime did not report them.
+
+### Trusted MCP servers
+
+Only grant access to independently trusted, read-only tools. XenoBoard validates catalog syntax and the approved configuration. It cannot establish what a server actually does. It does not install servers or probe them during setup.
+
+For the KDE user service, run `systemctl --user edit xenoboard` and adapt this example to an existing local server. Omit credentials.
+
+```ini
+[Service]
+Environment='XENO_MCP_SERVERS=[{"name":"docs","url":"http://127.0.0.1:9000/mcp","tools":["lookup"]}]'
+```
+
+After active jobs finish, run `systemctl --user restart xenoboard`. Open **MCP**, select a Claude Code profile with default tools, inspect the exact endpoints and tools, and explicitly approve the selection. Changes to the catalog invalidate earlier grants. Revoke access on the same page. Stop any already running session separately.
