@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs'
 import { readFile, readdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import test from 'node:test'
-import { startServer, until } from './server.mjs'
+import { setup as setupServer, until } from './server.mjs'
 
 const agent = {
   name: 'Reviewer', role: 'Tester', color: '#abcdef', instructions: 'PROFILE_INSTRUCTIONS',
@@ -11,26 +11,7 @@ const agent = {
   skills: 'PROFILE_SKILL'
 }
 
-async function setup(t, options) {
-  const server = await startServer(t, {claude: true, ...options})
-  const request = async (path, status = 200, body, method = body ? 'POST' : 'GET', headers = {}) => {
-    const response = await fetch(server.origin + '/api/' + path, {
-      method, headers: {'Content-Type': 'application/json', ...headers}, body:JSON.stringify(body)
-    })
-    const text = await response.text()
-    assert.equal(response.status, status, method + ' ' + path + ' returned ' + response.status + ' ' + text.slice(0, 300))
-    return text && JSON.parse(text)
-  }
-  const submit = job => request('runs', 201, job)
-  const read = id => request('runs/' + id)
-  const wait = (id, status = 'completed') => until(async () => {
-    const run = await read(id)
-    if (run.status === status) return run
-    assert.ok(!run.finishedAt, 'Unexpected terminal state ' + JSON.stringify(run).slice(0, 750))
-  }, 15000)
-  const stop = id => request('runs/' + id + '/cancel', 204, {})
-  return { ...server, request, submit, read, wait, stop }
-}
+const setup = (t, options) => setupServer(t, {claude: true, ...options})
 
 test('provider catalog and credential boundaries', async t => {
   const {request, root, restart, logs, data} = await setup(t)
@@ -90,6 +71,7 @@ test('Claude Code provider protocol', async t => {
     assert.match(done.sessionId, /^[0-9a-f-]{36}$/)
     assert.equal(done.output.trim(), 'Completed review')
     assert.match(done.terminal, /Read/)
+    assert.ok(JSON.parse(done.events).some(e => e.type === 'tool' && e.name === 'Read' && e.path === 'README.md'))
     assert.doesNotMatch(JSON.stringify(done), /private reasoning|privacyCheck/)
     assert.equal(done.inputTokens, 18)
     assert.equal(done.cachedInputTokens, 5)
@@ -250,4 +232,30 @@ test('Ollama protocol restricts file tools to the selected project and granted p
   assert.deepEqual(toolResults,['Access denied.','Access denied.','Saved.'])
   assert.equal(await readFile(join(workspace,'x.txt'),'utf8'),'hello')
   assert.ok(!existsSync(join(root,'outside')) && !existsSync(join(root,'test.txt')))
+})
+
+test('MCP grants require explicit current consent and only enable named tools on the selected profile', async t => {
+  const docs = {name:'docs', url:'http://127.0.0.1:8123/docs', tools:['lookup']}
+  const {request, submit, wait, restart} = await setup(t, {mcp:[docs, {...docs, name:'other'}]})
+  const {digest, servers} = await request('mcp')
+  assert.deepEqual(servers[0], docs)
+  const profile = {...agent, tools:'default'}
+  const {id} = await request('agents', 201, profile)
+  const grant = {agentId:id, digest, names:['docs'], confirm:true}
+  for (const patch of [{confirm:false}, {digest:'old'}, {names:['unknown']}, {names:['docs','docs']}, {agentId:'architect'}])
+    await request('mcp/grants', 400, {...grant, ...patch})
+  await request('agents/' + id, 400, {...profile, mcp:digest + ':docs'}, 'PUT')
+  await request('mcp/grants', 200, grant)
+  await restart()
+  await wait((await submit({agentId:id, prompt:'TEST_MCP'})).id)
+  await request('mcp/grants', 200, {...grant, names:[]})
+  await wait((await submit({agentId:id, prompt:'revoked'})).id)
+})
+
+test('invalid MCP configuration disables the catalog without disclosing operator input', async t => {
+  const {request} = await setup(t, {mcp:[{name:'docs',url:'https://example.invalid',tools:['lookup'],command:'private'}]})
+  const catalog = await request('mcp')
+  assert.deepEqual(catalog.servers, [])
+  assert.ok(catalog.error)
+  assert.doesNotMatch(JSON.stringify(catalog), /private|example.invalid/)
 })

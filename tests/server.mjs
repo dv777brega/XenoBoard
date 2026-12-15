@@ -1,3 +1,4 @@
+import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { existsSync } from 'node:fs'
@@ -17,7 +18,7 @@ export async function until(check, timeout = 10000) {
   throw new Error('Timed out waiting for ' + check)
 }
 
-export async function startServer(t, { missingCLI = false, claude = false, ollamaPort = 1, setup } = {}) {
+export async function startServer(t, { missingCLI = false, claude = false, ollamaPort = 1, mcp = [], setup } = {}) {
   const root = await mkdtemp(join(tmpdir(), 'xenoboard-'))
   const data = join(root, 'data')
   await mkdir(data, {mode: 0o700})
@@ -70,7 +71,7 @@ export async function startServer(t, { missingCLI = false, claude = false, ollam
     child = spawn(dotnet, [dll], {
       cwd: server, stdio: ['ignore', 'pipe', 'pipe'],
       // Keep fixture processes isolated from the developer's CLI credentials and configuration.
-      env: { XENO_OLLAMA_PORT: String(ollamaPort), HOME: root, PATH: dirname(process.execPath) + ':/usr/bin', LANG: 'C.UTF-8',
+      env: { XENO_MCP_SERVERS: JSON.stringify(mcp), XENO_OLLAMA_PORT: String(ollamaPort), HOME: root, PATH: dirname(process.execPath) + ':/usr/bin', LANG: 'C.UTF-8',
         XENO_DATA_DIR: data, XENO_WORKSPACE: workspace, XENO_CLAUDE: claudePath,
         XENO_GEMINI: join(root,'gemini'), XENO_COPILOT: join(root,'copilot'), XENO_KIMI: join(root,'kimi'),
         XENO_CODEX: missingCLI ? join(root, 'absent') : fixture, ASPNETCORE_URLS: origin }
@@ -87,4 +88,25 @@ export async function startServer(t, { missingCLI = false, claude = false, ollam
   })
   await restart()
   return {origin, restart, workspace, root, data, logs: () => logs}
+}
+
+export async function setup(t, options) {
+  const server = await startServer(t, options)
+  const request = async (path, status = 200, body, method = body ? 'POST' : 'GET', headers = {}) => {
+    const response = await fetch(server.origin + '/api/' + path, {
+      method, headers: {'Content-Type': 'application/json', ...headers}, body:JSON.stringify(body)
+    })
+    const text = await response.text()
+    assert.equal(response.status, status, method + ' ' + path + ' returned ' + response.status + ' ' + text.slice(0, 300))
+    return text && JSON.parse(text)
+  }
+  const submit = job => request('runs', 201, job)
+  const read = id => request('runs/' + id)
+  const wait = (id, status = 'completed') => until(async () => {
+    const run = await read(id)
+    if (run.status === status) return run
+    assert.ok(!run.finishedAt, 'Unexpected terminal state ' + JSON.stringify(run).slice(0, 750))
+  }, 15000)
+  const stop = id => request('runs/' + id + '/cancel', 204, {})
+  return { ...server, request, submit, read, wait, stop }
 }

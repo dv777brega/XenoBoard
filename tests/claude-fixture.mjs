@@ -30,6 +30,14 @@ if (args.includes('--version')) {
   assert.ok(prompt.trim())
   const tools = option('--tools') || ''
   assert.doesNotMatch(tools, /Bash|Task|Agent|WebFetch/)
+  if (prompt.includes('TEST_MCP')) {
+    assert.deepEqual(JSON.parse(option('--mcp-config')), {
+      mcpServers: {docs: {type: 'http', url: 'http://127.0.0.1:8123/docs'}}
+    })
+    assert.deepEqual(option('--allowedTools').split(',').filter(t => t.startsWith('mcp__')), ['mcp__docs__lookup'])
+  } else {
+    assert.equal(option('--disallowedTools'), 'mcp__*')
+  }
   if (prompt.includes('TEST_EDIT')) {
     assert.match(tools, /Write/)
     assert.match(tools, /Edit/)

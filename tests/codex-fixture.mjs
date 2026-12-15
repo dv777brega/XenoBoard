@@ -62,6 +62,12 @@ switch (args[0]) {
         tasks[1].dependsOn = ['architect']
       }
       message(JSON.stringify({tasks}))
+    } else if (prompt.includes('TEST_CONTEXT')) {
+      assert.match(prompt, /saved detail/)
+      assert.match(prompt, /targeted detail/)
+      assert.doesNotMatch(prompt, /excluded detail/)
+      message(['XENO_MESSAGE invalid', ...['first', 'second'].map(text =>
+        'XENO_MESSAGE ' + JSON.stringify({to:'user', kind:'question', text}))].join('\n'))
     } else if (prompt.includes('TEST_ARTIFACT')) {
       message('Review artifact: sample.mjs')
     } else if (write) {

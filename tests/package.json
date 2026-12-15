@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node --test api.test.mjs development.test.mjs migration.test.mjs providers.test.mjs",
+    "test": "node --test api.test.mjs development.test.mjs migration.test.mjs workspace.test.mjs providers.test.mjs",
     "browser": "node --test browser.test.mjs"
   },
   "devDependencies": {
