@@ -14,9 +14,9 @@ public sealed record Run(string Id, string AgentId, string Prompt, string Status
     string? ParentId = null,
     string Terminal = "", long? InputTokens = null, long? CachedInputTokens = null,
     long? OutputTokens = null, string? Worktree = null,
-    string Provider = "codex", string? SessionId = null, string DependsOn = "");
+    string Provider = "codex", string? SessionId = null, string DependsOn = "", string Events = "[]");
 
-public sealed class BoardStore : IDisposable
+public sealed partial class BoardStore : IDisposable
 {
     private readonly object gate = new();
     private readonly FileStream lease;
@@ -52,7 +52,7 @@ public sealed class BoardStore : IDisposable
             setup.Transaction = transaction;
             setup.CommandText = "PRAGMA user_version";
             var version = Convert.ToInt32(setup.ExecuteScalar());
-            if (version is < 0 or > 3)
+            if (version is < 0 or > 4)
                 throw new InvalidOperationException($"Unsupported XenoBoard database version {version}.");
             if (version == 0)
             {
@@ -68,6 +68,11 @@ public sealed class BoardStore : IDisposable
             if (version < 3)
             {
                 setup.CommandText = UpgradeToV3;
+                setup.ExecuteNonQuery();
+            }
+            if (version < 4)
+            {
+                setup.CommandText = UpgradeToV4;
                 setup.ExecuteNonQuery();
             }
             setup.CommandText = """
@@ -153,7 +158,7 @@ public sealed class BoardStore : IDisposable
     private const string SelectRun = """
         SELECT id,agent_id,prompt,status,output,error,created_at,started_at,finished_at,
                project,model,effort,writable,isolate,parent_id,terminal,input_tokens,cached_input_tokens,output_tokens,worktree,
-               provider,session_id,depends_on
+               provider,session_id,depends_on,events
         FROM runs
         """ + " ";
 
@@ -203,13 +208,13 @@ public sealed class BoardStore : IDisposable
         """, ("$worktree", worktree), ("$id", id));
 
     public bool SetProgress(string id, string output, string terminal, long? inputTokens,
-        long? cachedInputTokens, long? outputTokens, string? sessionId = null) => Execute("""
+        long? cachedInputTokens, long? outputTokens, string? sessionId = null, string events = "[]") => Execute("""
         UPDATE runs SET output=$output,terminal=$terminal,input_tokens=COALESCE($input,input_tokens),
             cached_input_tokens=COALESCE($cached,cached_input_tokens),output_tokens=COALESCE($generated,output_tokens),
-            session_id=COALESCE($session,session_id)
+            session_id=COALESCE($session,session_id),events=$events
         WHERE id=$id AND status IN ('running','paused')
         """, ("$output", output), ("$terminal", terminal), ("$input", inputTokens),
-        ("$cached", cachedInputTokens), ("$generated", outputTokens), ("$session", sessionId), ("$id", id));
+        ("$cached", cachedInputTokens), ("$generated", outputTokens), ("$session", sessionId), ("$events", events), ("$id", id));
 
     public bool FinishRun(string id, string status, string output, string error)
     {
@@ -243,7 +248,7 @@ public sealed class BoardStore : IDisposable
         r.IsDBNull(14) ? null : r.GetString(14), r.GetString(15), r.IsDBNull(16) ? null : r.GetInt64(16),
         r.IsDBNull(17) ? null : r.GetInt64(17), r.IsDBNull(18) ? null : r.GetInt64(18),
         r.IsDBNull(19) ? null : r.GetString(19), r.GetString(20),
-        r.IsDBNull(21) ? null : r.GetString(21), r.GetString(22));
+        r.IsDBNull(21) ? null : r.GetString(21), r.GetString(22), r.GetString(23));
 
     private SqliteCommand Command(string sql, (string Key, object? Value)[] parameters)
     {

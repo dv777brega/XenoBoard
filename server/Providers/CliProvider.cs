@@ -161,6 +161,7 @@ abstract class CliProvider(string id, string name, string docs, string install, 
                 text = text[..start] + "[redacted]";
             return Secrets.Redact(text);
         }
+        stream.Sanitize = Clean;
         using var process = Start(session.Directory, args, key, true, sandbox);
         using var registration = token.Register(() => Terminate(process));
         attach(process);
@@ -206,8 +207,12 @@ abstract class CliStream
     protected string Output = "", Terminal = "";
     protected long? InputTokens, Cached, OutputTokens;
     protected string? SessionId;
+    readonly ProviderEvents events = new();
+    public Func<string,string> Sanitize { get; set; } = Secrets.Redact;
+    protected void Event(string type, string name, string text, string? path = null) =>
+        events.Add(type, Sanitize(name), Sanitize(text), path == null ? null : Sanitize(path));
     public abstract bool Update(JsonElement root);
-    public virtual ProviderProgress Snapshot() => new(Output, Terminal, InputTokens, Cached, OutputTokens, SessionId);
+    public virtual ProviderProgress Snapshot() => new(Output, Terminal, InputTokens, Cached, OutputTokens, SessionId, events.Json);
     protected static JsonElement Field(JsonElement parent, string name) =>
         parent.ValueKind == JsonValueKind.Object && parent.TryGetProperty(name, out var value) ? value : default;
     protected static string? Text(JsonElement parent, string name) =>
@@ -229,6 +234,7 @@ abstract class CliStream
     protected void Failure(JsonElement root)
     {
         Failed = true;
+        Event("error","Provider error","Runtime reported a failed turn.");
         Limited |= Regex.IsMatch(root.GetRawText(), @"(?i)rate[_ -]?limit|too many requests|\b429\b", RegexOptions.NonBacktracking);
     }
 }

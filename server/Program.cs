@@ -69,6 +69,8 @@ app.UseStaticFiles();
 Platform.Map(app);
 ProviderRegistry.Map(app);
 Review.Map(app);
+WorkspaceApi.Map(app);
+McpApi.Map(app);
 
 app.MapGet("/api/events", (BoardStore db, IHostApplicationLifetime lifetime, CancellationToken token) =>
     Results.ServerSentEvents(Changes(db, lifetime, token)));
@@ -126,11 +128,14 @@ static IResult SaveAgent(string? id, NewAgent input, BoardStore db, ProviderRegi
     if (!providers.Has(input.Provider) || input.Minutes is < 1 or > 240 ||
         input.Tools is not ("default" or "files") || input.Access is not ("ask" or "read-only") ||
         input.Avatar is not { Length: <= 64 } || input.Skills is not { Length: <= 4000 } ||
-        input.Mcp != "" || input.Model != "" && !ProviderRegistry.SafeModel(input.Model) ||
+        input.Mcp == null || input.Model != "" && !ProviderRegistry.SafeModel(input.Model) ||
         input.Effort == null || !Regex.IsMatch(input.Effort, @"\A[a-z0-9_-]{0,32}\z") ||
         input.Budget is <= 0 || input.Budget != null && input.Provider != "claude" ||
         input.Tools == "files" && input.Provider is not ("claude" or "ollama"))
-        return Error(400, "Check the provider, model, tools, budget and execution limits. Custom MCP is disabled.");
+        return Error(400, "Check the provider, model, tools, budget and execution limits.");
+    if (input.Mcp != "" && (input.Tools == "files" || id == null || db.GetAgent(id)?.Mcp != input.Mcp))
+        return Error(400, "Grant server access explicitly in MCP settings.");
+    if (McpApi.Validate(input.Provider, input.Mcp) is string problem) return Error(400, problem);
     foreach (var field in new[]{input.Name, input.Role, input.Instructions, input.Skills, input.Avatar, input.Model})
         if (Secrets.Redact(field) != field) return Error(400, "Keep credentials out of profiles.");
     var agent = new Agent(id ?? Guid.NewGuid().ToString("N"), input.Name.Trim(), input.Role.Trim(),
@@ -155,7 +160,7 @@ app.MapPost("/api/runs", async (NewRun input, BoardStore db, ProviderRegistry pr
 {
     if (!Valid(input.AgentId, 128) || !Valid(input.Prompt, 8000) || input.Project == null
         || input.Model == null || input.Effort == null || input.Approval == null || input.Provider == null ||
-        input.SessionId == null || input.DependsOn == null || Secrets.Redact(input.Prompt) != input.Prompt)
+        input.TaskId == null || input.SessionId == null || input.DependsOn == null || Secrets.Redact(input.Prompt) != input.Prompt)
         return Error(400, "Choose an agent and enter a prompt (1–8000 characters).");
     if (input.Isolate)
     {
@@ -198,7 +203,17 @@ app.MapPost("/api/runs", async (NewRun input, BoardStore db, ProviderRegistry pr
                 ids.Any(id => db.GetRun(id) is not Run source || source.Project != normalized.Project))
                 return Error(400, "Choose up to eight distinct runs from the same project.");
         }
+        if (agent.Id == "xeno")
+        {
+            var guards = db.Guards(normalized.Project);
+            if (guards.Depth == 0 || guards.Executions < 2)
+                return Error(409, "Delegation disabled by the project limits.");
+        }
+        if (input.TaskId.Length > 0 && db.CheckTask(input.TaskId, normalized.Project, agent.Id,
+            input.Prompt, input.Writable, input.Isolate, input.DependsOn) is string mismatch)
+            return Error(409, mismatch);
         var run = dispatcher.Submit(agent, normalized);
+        if (input.TaskId.Length > 0) db.LinkTask(input.TaskId, run.Id);
         return Results.Created($"/api/runs/{run.Id}", run);
     }
 });
@@ -235,4 +250,4 @@ record NewAgent(string Name, string Role, string Instructions, string Color,
     string Provider = "codex", string Model = "", string Effort = "", string Avatar = "", string Skills = "",
     string Mcp = "", string Tools = "default", string Access = "ask", int Minutes = 15, decimal? Budget = null);
 record NewRun(string AgentId, string Prompt, string Project = "", string Model = "", string Effort = "",
-    bool Writable = false, bool Isolate = false, string Approval = "", string Provider = "", string SessionId = "", string DependsOn = "");
+    bool Writable = false, bool Isolate = false, string Approval = "", string Provider = "", string SessionId = "", string DependsOn = "", string TaskId = "");

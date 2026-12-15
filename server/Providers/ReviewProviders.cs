@@ -69,8 +69,8 @@ sealed class GeminiProvider() : ReviewProvider("gemini", "Gemini CLI",
                 case "message" when Text(root, "role") == "assistant":
                     Append(Text(root, "content") ?? "");
                     break;
-                case "tool_use": Log(Text(root, "tool_name") ?? "Tool"); break;
-                case "tool_result": Log(Text(root, "status") ?? "Tool completed"); break;
+                case "tool_use": Event("tool",Text(root,"tool_name") ?? "Tool","Requested"); Log(Text(root, "tool_name") ?? "Tool"); break;
+                case "tool_result": Event("result","Tool",Text(root,"status") ?? "Completed"); Log(Text(root, "status") ?? "Tool completed"); break;
                 case "error" when Text(root, "severity") != "warning": Failure(root); break;
                 case "result":
                     if (Text(root, "status") != "success") Failure(root);
@@ -105,8 +105,8 @@ sealed class CopilotProvider() : ReviewProvider("copilot", "GitHub Copilot CLI",
                 case "assistant.message" when Text(data, "content") is string text:
                     Append((Output.Length > 0 ? "\n\n" : "") + text);
                     break;
-                case "tool.execution_start": Log(Text(data, "toolName") ?? "Tool"); break;
-                case "tool.execution_complete": Log("Tool finished"); break;
+                case "tool.execution_start": Event("tool",Text(data,"toolName") ?? "Tool","Requested"); Log(Text(data, "toolName") ?? "Tool"); break;
+                case "tool.execution_complete": Event("result","Tool","Finished"); Log("Tool finished"); break;
                 case "session.error": Failure(root); break;
                 case "result":
                     if (Field(root, "isError").ValueKind == JsonValueKind.True) Failure(root);
@@ -145,10 +145,15 @@ sealed class KimiProvider() : ReviewProvider("kimi", "Kimi Code CLI",
     {
         public override bool Update(JsonElement root)
         {
-            if (Text(root, "role") == "tool") { Log("Tool finished"); return true; }
+            if (Text(root, "role") == "tool") { Event("result","Tool","Finished"); Log("Tool finished"); return true; }
             if (Text(root, "role") != "assistant") return false;
             if (Field(root, "tool_calls") is { ValueKind: JsonValueKind.Array } calls)
-                foreach (var call in calls.EnumerateArray()) Log(Text(Field(call, "function"), "name") ?? "Tool");
+                foreach (var call in calls.EnumerateArray())
+                {
+                    var name = Text(Field(call,"function"),"name") ?? "Tool";
+                    Event("tool", name, "Requested");
+                    Log(name);
+                }
             if (Text(root, "content") is string text) Append((Output.Length == 0 ? "" : "\n\n") + text);
             else if (Field(root, "content") is { ValueKind: JsonValueKind.Array } blocks)
                 foreach (var part in blocks.EnumerateArray())

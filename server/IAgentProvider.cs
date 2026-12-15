@@ -4,9 +4,12 @@ using XenoBoard.Data;
 record ProviderModel(string Id, string[] Efforts);
 record ProviderInfo(string Id, string Name, bool Installed, string Version, bool? Authenticated,
     bool Available, string Message, ProviderModel[] Models, string[] Capabilities,
-    string Docs, string Install, string Login, bool SupportsKey = false, bool HasKey = false);
+    string Docs, string Install, string Login, bool SupportsKey = false, bool HasKey = false,
+    bool LiveVerified = false, DateTime? RateLimitedUntil = null, bool Preview = false,
+    UsageWindow? Window = null);
+record UsageWindow(string Type, string Status, double? Utilization, DateTime? Reset);
 record ProviderProgress(string Output, string Terminal = "", long? InputTokens = null,
-    long? CachedInputTokens = null, long? OutputTokens = null, string? SessionId = null);
+    long? CachedInputTokens = null, long? OutputTokens = null, string? SessionId = null, string Events = "[]");
 record ProviderSession(Agent Agent, Run Run, string Directory, Coordinator? Plan);
 interface IAgentProvider
 {
@@ -17,4 +20,23 @@ interface IAgentProvider
     // Empty string on success. Prefix "429:" on a provider rate limit.
     Task<string> Execute(ProviderSession session, Action<Process?> attach,
         Action<ProviderProgress> publish, CancellationToken token);
+}
+
+// Bound the structured stream independently of the full terminal and conversation buffers.
+sealed class ProviderEvents
+{
+    readonly Queue<object> recent = new();
+    string? serialized;
+    public void Add(string type, string name, string text, string? path = null)
+    {
+        static string Limit(string value, int size)
+        {
+            var clean = Secrets.Redact(value);
+            return clean.Length <= size ? clean : clean[..size] + "…";
+        }
+        if (recent.Count >= 64) recent.Dequeue();
+        recent.Enqueue(new { type, name = Limit(name,80), text = Limit(text,384), path = path == null ? null : Limit(path,256) });
+        serialized = null;
+    }
+    public string Json => serialized ??= System.Text.Json.JsonSerializer.Serialize(recent);
 }

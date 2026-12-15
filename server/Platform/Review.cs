@@ -11,6 +11,19 @@ static class Review
     static readonly SemaphoreSlim Gate = new(1);
     public static void Map(WebApplication app)
     {
+        app.MapGet("/api/project-review", async (string project, CancellationToken token) =>
+        {
+            if (Platform.Canonical(project) != project || !await Platform.GitRoot(project,token))
+                return Results.BadRequest(new {error = "Select a Git repository with a committed HEAD."});
+            var log = await Git(project,null,null,token,"log","-30","--format=%h%x09%cs%x09%s","HEAD");
+            var diff = await Git(project,null,null,token,"diff","--no-ext-diff","--no-textconv","--no-renames","HEAD","--");
+            var status = await Git(project,null,null,token,"status","--porcelain","--untracked-files=normal");
+            return Results.Ok(new {
+                checkpoints = Secrets.Redact(log ?? "").Split('\n',StringSplitOptions.RemoveEmptyEntries),
+                files = Secrets.Redact(status ?? "").Split('\n',StringSplitOptions.RemoveEmptyEntries),
+                diff = Secrets.Redact(diff ?? ""), truncated = diff == null || status == null
+            });
+        });
         app.MapGet("/api/runs/{id}/review", async (string id, BoardStore db, CancellationToken token) =>
             db.GetRun(id) is Run run ? Results.Ok(await Inspect(run, token)) : Results.NotFound());
         app.MapPost("/api/runs/{id}/merge", async (string id, Approval input, BoardStore db, CancellationToken token) =>
@@ -26,6 +39,8 @@ static class Review
                     return Results.Conflict(new { error = preview.Conflict ? preview.Reason : "Patch changed. Review it again." });
                 if (await Git(run.Project, null, preview.Diff, token, "apply", "--whitespace=nowarn", "-") == null)
                     return Results.Conflict(new { error = "Could not apply this patch cleanly." });
+                db.PostMessage(run.Project,"user",run.AgentId,"review",
+                    "Approved and applied worktree patch " + input.Digest[..12] + " to the checkout.",run.Id);
                 return Results.Ok(new { applied = true });
             }
             finally { Gate.Release(); }

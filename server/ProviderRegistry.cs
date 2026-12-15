@@ -12,7 +12,25 @@ sealed class ProviderRegistry(IEnumerable<IAgentProvider> adapters)
     public bool Has(string? id) => id != null && providers.ContainsKey(id);
     public IEnumerable<string> Ids => providers.Keys;
 
-    public Task<ProviderInfo> Info(string id, CancellationToken token = default, bool refresh = false)
+    readonly ConcurrentDictionary<string, (bool Verified, DateTime? Until)> health = new();
+    public void Report(string provider, bool success, DateTime? limitedUntil) =>
+        health.AddOrUpdate(provider, (success, limitedUntil), (_, old) => (old.Verified || success, limitedUntil));
+
+    public async Task<ProviderInfo> Info(string id, CancellationToken token = default, bool refresh = false)
+    {
+        var result = await Cached(id, token, refresh);
+        var state = health.GetValueOrDefault(id);
+        var usage = id == "claude" ? ClaudeStream.Latest : null;
+        var until = usage is {Status:"rejected"} && usage.Reset > DateTime.UtcNow ? usage.Reset : state.Until;
+        return result with {
+            LiveVerified = state.Verified && result.Available,
+            Preview = id is "copilot" or "gemini" or "kimi",
+            RateLimitedUntil = until > DateTime.UtcNow ? until : null,
+            Window = usage
+        };
+    }
+
+    Task<ProviderInfo> Cached(string id, CancellationToken token = default, bool refresh = false)
     {
         lock (gate)
         {
@@ -45,7 +63,9 @@ sealed class ProviderRegistry(IEnumerable<IAgentProvider> adapters)
         if (input.SessionId.Length > 0 && !Supports("resume")) return "Native continuation is unavailable.";
         if (agent.Budget != null && !Supports("budget")) return "Provider cannot enforce a spending limit.";
         if (agent.Tools == "files" && !Supports("files")) return "Provider cannot restrict tools to files.";
-        if (agent.Mcp.Length > 0 && !Supports("mcp")) return "Custom MCP servers unavailable in this sandbox.";
+        if (McpApi.Validate(agent.Provider,agent.Mcp) is string problem) return problem;
+        if (agent.Mcp.Length > 0 && (!Supports("mcp") || agent.Tools == "files"))
+            return "This tool policy excludes MCP.";
         if (input.Model.Length == 0 && input.Effort.Length == 0)
             return info.Id == "ollama" ? "Choose a local tool-capable model." : null;
         if (!SafeModel(input.Model)) return "Invalid model name.";
@@ -71,12 +91,14 @@ sealed class ProviderRegistry(IEnumerable<IAgentProvider> adapters)
                 input.Key is not { Length: >= 10 and <= 4096 } || input.Key.Any(c => c < 33 || c > 126))
                 return Invalid("A valid provider API key is required.");
             if (!Secrets.Store(id, input.Key)) return Locked();
+            registry.Reset(id);
             return Results.Ok(await registry.Info(id, token, true));
         });
         app.MapDelete("/api/providers/{id}/key", async (string id, ProviderRegistry registry, CancellationToken token) =>
         {
             if (!registry.Has(id) || !(await registry.Info(id, token)).SupportsKey) return Invalid("Unknown key.");
             if (!Secrets.Clear(id)) return Locked();
+            registry.Reset(id);
             await registry.Info(id, token, true);
             return Results.NoContent();
         });
@@ -91,6 +113,7 @@ sealed class ProviderRegistry(IEnumerable<IAgentProvider> adapters)
             start.ArgumentList.Add(binary);
             if (id == "claude") start.ArgumentList.Add("auth");
             if (id != "gemini") start.ArgumentList.Add("login");
+            registry.Reset(id);
             using var process = Process.Start(start);
             return Results.Accepted();
         });
@@ -105,6 +128,11 @@ sealed class ProviderRegistry(IEnumerable<IAgentProvider> adapters)
         });
     }
 
+    void Reset(string id)
+    {
+        health.TryRemove(id, out _);
+        if (id == "claude") ClaudeStream.Latest = null;
+    }
     record Credential(string Key);
     static IResult Invalid(string error) => Results.BadRequest(new { error });
     static IResult Locked() => Results.Json(new { error = "Unlock your desktop Secret Service keyring and try again." }, statusCode: 503);

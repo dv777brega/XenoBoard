@@ -66,7 +66,8 @@ sealed class OllamaProvider : IAgentProvider
         if (run.Writable) tools.Add(Tool("write_file", "Create or replace a UTF-8 file in an existing folder", true));
         string output = "", terminal = "";
         long? input = null, generated = null;
-        void Report() => publish(new(Secrets.Redact(output), Secrets.Redact(terminal), input, null, generated));
+        var events = new ProviderEvents();
+        void Report() => publish(new(Secrets.Redact(output), Secrets.Redact(terminal), input, null, generated, Events:events.Json));
         for (int turn = 0; turn < 16; turn++)
         {
             var request = new Dictionary<string,object> { ["model"] = run.Model, ["messages"] = messages, ["stream"] = true };
@@ -115,6 +116,9 @@ sealed class OllamaProvider : IAgentProvider
                 try { result = await FileTool(root, name, path, args?["content"]?.ToString(), run.Writable, token); }
                 catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException)
                 { result = "File unavailable."; }
+                var failed = result is "Access denied." or "File unavailable.";
+                events.Add(failed ? "error" : name == "write_file" ? "file" : "tool",
+                    name ?? "File tool", failed ? result : "Completed", path);
                 terminal = (terminal + name + " " + path + " — " + (result.Length > 80 ? $"{result.Length} chars" : result) + "\n");
                 if (terminal.Length > 64000) terminal = terminal[^64000..];
                 Report();

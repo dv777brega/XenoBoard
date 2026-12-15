@@ -5,7 +5,7 @@ using System.Text.Json;
 sealed class ClaudeProvider() : CliProvider("claude", "Claude Code",
     "https://code.claude.com/docs/en/cli-reference",
     "Install Claude Code 2.1.248+ from https://code.claude.com/docs/en/setup",
-    "claude auth login", ["read", "write", "files", "tools", "streaming", "resume", "usage", "coordinator", "pause", "cancel", "budget", "login"],
+    "claude auth login", ["read", "write", "files", "tools", "streaming", "resume", "usage", "coordinator", "pause", "cancel", "budget", "login", "mcp"],
     "ANTHROPIC_API_KEY")
 {
     // Stable model aliases resolved by the official binary. Account entitlements vary.
@@ -32,7 +32,8 @@ sealed class ClaudeProvider() : CliProvider("claude", "Claude Code",
         // Restricted mode confines built-in file tools. Never opt shell tools back in.
         var args = new List<string> { "-p", "--restricted", "--output-format","stream-json", "--verbose",
             "--include-partial-messages", "--permission-mode","dontAsk", "--strict-mcp-config",
-            "--disallowedTools","mcp__*", "--disable-slash-commands", "--tools",tools };
+            "--disable-slash-commands", "--tools",tools };
+        tools += McpApi.Configure(plan == null ? agent.Mcp : "", args);
         if (tools.Length != 0) args.AddRange(["--allowedTools", tools]);
         if (run.Model.Length > 0) args.AddRange(["--model", run.Model]);
         if (run.Effort.Length > 0) args.AddRange(["--effort", run.Effort]);
@@ -50,6 +51,8 @@ sealed class ClaudeProvider() : CliProvider("claude", "Claude Code",
 
 sealed class ClaudeStream : CliStream
 {
+    public static volatile UsageWindow? Latest;
+    readonly Dictionary<string,(string Name,string? Path)> calls = new();
     int? partialStart;
     public override bool Update(JsonElement root)
     {
@@ -77,9 +80,19 @@ sealed class ClaudeStream : CliStream
                             Append((Output.Length == 0 ? "" : "\n\n") + text);
                             break;
                         case "tool_use":
-                            Log($"{Text(block, "name")} {Text(Field(block, "input"), "file_path")}".TrimEnd());
+                            var toolName = Text(block, "name") ?? "Tool";
+                            var path = Text(Field(block, "input"), "file_path");
+                            if (Text(block,"id") is string toolId && calls.Count < 128) calls[toolId]=(toolName,path);
+                            Event("tool",toolName,"Requested",path);
+                            Log($"{toolName} {path}".TrimEnd());
                             break;
                         case "tool_result":
+                            if (calls.Remove(Text(block,"tool_use_id") ?? "", out var call))
+                            {
+                                var failed = Field(block,"is_error").ValueKind == JsonValueKind.True;
+                                Event(failed ? "error" : call.Name is "Write" or "Edit" ? "file" : "result",
+                                    call.Name,failed ? "Failed" : "Completed",call.Path);
+                            }
                             if (Text(block, "content") is string detail) Log(detail);
                             else if (Field(block, "content") is { ValueKind: JsonValueKind.Array } parts)
                                 foreach (var part in parts.EnumerateArray())
@@ -89,7 +102,19 @@ sealed class ClaudeStream : CliStream
                 }
                 return true;
             case "rate_limit_event":
-                Limited = Text(Field(root, "rate_limit_info"), "status") == "rejected";
+                var info = Field(root,"rate_limit_info");
+                var status = Text(info,"status");
+                Limited = status == "rejected";
+                if (status is "allowed" or "allowed_warning" or "rejected")
+                {
+                    var resets = Count(info,"resetsAt");
+                    var type = Text(info,"rateLimitType");
+                    Latest = new(type is "five_hour" or "seven_day" or "seven_day_opus" or "seven_day_sonnet"
+                        or "seven_day_overage_included" or "overage" ? type : "provider", status,
+                        Field(info,"utilization") is {ValueKind:JsonValueKind.Number} fraction &&
+                        fraction.TryGetDouble(out var u) && u is >=0 and <=1 ? u : null,
+                        resets is >0 and <253402300800 ? DateTimeOffset.FromUnixTimeSeconds(resets.Value).UtcDateTime : null);
+                }
                 return false;
             case "result":
                 if (Field(root, "is_error").ValueKind == JsonValueKind.True || Text(root, "subtype") != "success")
@@ -98,7 +123,11 @@ sealed class ClaudeStream : CliStream
                     Append(plan.GetRawText(), true);
                 else if (Output.Length == 0 && Text(root, "result") is string final) Append(final);
                 if (Field(root, "permission_denials") is { ValueKind: JsonValueKind.Array } denied)
-                    foreach (var request in denied.EnumerateArray()) Log($"Permission denied: {Text(request, "tool_name")}");
+                    foreach (var request in denied.EnumerateArray())
+                    {
+                        Event("permission",Text(request,"tool_name") ?? "Tool","Denied by session policy");
+                        Log($"Permission denied: {Text(request, "tool_name")}");
+                    }
                 var usage = Field(root, "usage");
                 Cached = Count(usage, "cache_read_input_tokens");
                 InputTokens = Count(usage, "input_tokens") + (Cached ?? 0) + (Count(usage, "cache_creation_input_tokens") ?? 0);
