@@ -6,7 +6,8 @@ namespace XenoBoard.Data;
 public record TaskInput(string Project,string Title,string Prompt,string AgentId,string Priority="normal",
     bool Writable=false,bool Isolate=false,string Dependencies="");
 public record TaskCard(string Id,string Project,string Title,string Prompt,string AgentId,string Priority,
-    bool Writable,bool Isolate,string Dependencies,string Status,string RunId,string CreatedAt,string UpdatedAt);
+    bool Writable,bool Isolate,string Dependencies,string Status,string RunId,string CreatedAt,string UpdatedAt,
+    string? EffectivePermission, string Outcome, string PermissionWarning);
 public record Entry(string Id,string Project,string Category,string Title,string Text,string RunId,string Source,string UpdatedAt);
 public record Message(string Id,string Project,string From,string To,string Kind,string Text,string RunId,string CreatedAt);
 public record GuardLimits(int Depth,int Executions,int Messages);
@@ -62,6 +63,20 @@ public sealed partial class BoardStore
         PRAGMA user_version=4;
         """;
 
+    private const string UpgradeToV5 = $"""
+        ALTER TABLE agents ADD COLUMN default_permission TEXT NOT NULL DEFAULT 'read-only'
+            CHECK (default_permission IN ('read-only','workspace-write'));
+        ALTER TABLE runs ADD COLUMN permission_warning TEXT NOT NULL DEFAULT '';
+        ALTER TABLE runs ADD COLUMN delivered_at TEXT;
+        UPDATE runs SET permission_warning='XENO planned in read-only mode. Workspace-write was approved for eligible delegates.'
+            WHERE agent_id='xeno' AND writable=1;
+        CREATE TRIGGER task_delivery AFTER UPDATE OF status ON tasks
+            WHEN OLD.status='reviewing' AND NEW.status='completed' BEGIN
+            UPDATE runs SET delivered_at=COALESCE(delivered_at,NEW.updated) WHERE id=NEW.run AND {DeliveryEligible};
+        END;
+        PRAGMA user_version=5;
+        """;
+
     public GuardLimits Guards(string project) => Query("SELECT depth,executions,messages FROM guards WHERE project=$p",
         r=>new GuardLimits(r.GetInt32(0),r.GetInt32(1),r.GetInt32(2)),("$p",project)).SingleOrDefault() ?? new(1,5,32);
 
@@ -87,9 +102,14 @@ public sealed partial class BoardStore
 
     static TaskCard Card(Microsoft.Data.Sqlite.SqliteDataReader r) => new(r.GetString(0),r.GetString(1),
         r.GetString(2),r.GetString(3),r.GetString(4),r.GetString(5),r.GetBoolean(6),r.GetBoolean(7),
-        r.GetString(8),r.GetString(9),r.GetString(10),r.GetString(11),r.GetString(12));
-    public TaskCard? TaskById(string id) => Query("SELECT * FROM tasks WHERE id=$id",Card,("$id",id)).SingleOrDefault();
-    List<TaskCard> Tasks(string project) => Query("SELECT * FROM tasks WHERE project=$p ORDER BY rowid DESC",Card,("$p",project));
+        r.GetString(8),r.GetString(9),r.GetString(10),r.GetString(11),r.GetString(12),
+        r.IsDBNull(13) ? null : Run.PermissionFor(r.GetString(13),r.GetBoolean(14)),
+        r.IsDBNull(13) ? "" : Run.OutcomeFor(r.GetString(13),r.GetString(15),!r.IsDBNull(16)),
+        r.IsDBNull(17) ? "" : r.GetString(17));
+    const string SelectTask = "SELECT tasks.*,runs.agent_id,runs.writable,runs.status,runs.delivered_at,runs.permission_warning " +
+        "FROM tasks LEFT JOIN runs ON runs.id=tasks.run ";
+    public TaskCard? TaskById(string id) => Query(SelectTask+"WHERE tasks.id=$id",Card,("$id",id)).SingleOrDefault();
+    List<TaskCard> Tasks(string project) => Query(SelectTask+"WHERE tasks.project=$p ORDER BY tasks.rowid DESC",Card,("$p",project));
     public static bool Active(TaskCard card) => card.Status is "running" or "planning" or "queued";
 
     public TaskCard? SaveTask(string id,TaskInput input)

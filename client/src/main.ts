@@ -4,6 +4,7 @@ import { DatePipe, DecimalPipe } from '@angular/common';
 import { Workspace } from './workspace';
 import { Hub } from './hub';
 import { Mcp } from './mcp';
+import { Extensions } from './extensions';
 import { Orb } from './orb';
 import { Providers } from './providers';
 import { Profile } from './profile';
@@ -29,6 +30,13 @@ import {
   active,
   options,
   usage,
+  implementationPrompt,
+  outcomeLabel,
+  runPermission,
+  runModel,
+  RuntimeSelection,
+  workspaceWriteDefault,
+  writeRestriction,
 } from './models';
 
 @Component({
@@ -37,6 +45,7 @@ import {
     Workspace,
     Hub,
     Mcp,
+    Extensions,
     Providers,
     Profile,
     ProviderBrand,
@@ -73,6 +82,7 @@ export class App {
     { name: 'Agents', icon: 'Bot' },
     { name: 'Runs', icon: 'History' },
     { name: 'Providers', icon: 'Server' },
+    { name: 'Extensions', icon: 'Package' },
     { name: 'MCP', icon: 'Cable' },
   ];
   tab = this.tabs.find((t) => t.name.toLowerCase() === location.hash.slice(1))?.name ?? 'Overview';
@@ -102,11 +112,18 @@ export class App {
     this.sessionRunId = run.id;
     this.go('Workspace');
   }
-  approveRun(body: NewRun) {
+  approveRun(body: NewRun, restart = false) {
     if (this.busy) return;
+    const restriction = this.permissionRestriction(this.agent(body.agentId), body.provider);
+    if (body.writable && restriction) {
+      this.error = 'Workspace-write unavailable. ' + restriction;
+      return;
+    }
     this.pending = body;
-    this.restart = false;
+    this.approvedDelegates = body.writable && body.agentId === 'xeno' ? this.writeCandidates : [];
+    this.restart = restart;
     if (body.writable) this.show('Approve workspace write');
+    else if (implementationPrompt(body.prompt)) this.show('Confirm read-only run');
     else this.send('runs', body);
   }
   layoutToggle(option: 'collapsed' | 'compact' | 'noMotion') {
@@ -133,7 +150,7 @@ export class App {
   dialog = '';
   query = '';
   status = '';
-  selectedId = '';
+  selectedId = this.pref('agent') ?? '';
   prompt = '';
   error = '';
   detailId = '';
@@ -148,12 +165,16 @@ export class App {
   streamOpen = false;
   terminal = false;
   continuing = false;
-  config: Execution = { project: '', model: '', effort: '', isolate: false, writable: false };
+  config: Pick<Execution, 'project' | 'isolate'> = { project: '', isolate: false };
+  permissionChoice: boolean | null = null;
+  readonly runtimes = new RuntimeSelection();
+  workspaceDraft = this.newWorkspaceDraft();
   pending?: NewRun;
+  approvedDelegates: Agent[] = [];
   restart = false;
   providers: Provider[] = [];
   providerFilter = '';
-  planner = 'codex';
+  planner = this.pref('planner') || 'codex';
   catalogError = '';
   checking = false;
   testing = '';
@@ -164,6 +185,9 @@ export class App {
   labelFor = labelFor;
   auth = authLabel;
   supports = supports;
+  runPermission = runPermission;
+  runModel = runModel;
+  outcomeLabel = outcomeLabel;
   sessionId = '';
   dependsOn = '';
   review?: Review;
@@ -185,11 +209,47 @@ export class App {
   get connectionName() {
     return this.providerId === 'codex' ? 'Codex' : this.current?.name || labelFor(this.providerId);
   }
-  get canWrite() {
-    return (
-      this.selected === coordinator ||
-      (this.selected?.access !== 'read-only' && supports(this.current, 'write'))
-    );
+  permissionRestriction(agent?: Agent, providerId = agent?.provider || '') {
+    if (agent === coordinator && this.providers.length) {
+      const planner = this.provider(providerId);
+      if (!planner?.available || !supports(planner, 'coordinator')) {
+        return `${labelFor(providerId)} is unavailable for delegation.`;
+      }
+      if (!this.writeCandidates.length) return 'No available delegated profile can write to the workspace.';
+    }
+    const provider = this.provider(providerId);
+    const restriction = writeRestriction(agent, provider, labelFor(providerId));
+    return restriction || (provider && !provider.available ? `${provider.name} is unavailable. ${provider.message}` : '');
+  }
+  get writeRestriction() {
+    return this.permissionRestriction(this.selected, this.providerId);
+  }
+  get wantsWrite() {
+    return this.permissionChoice ?? workspaceWriteDefault(this.selected);
+  }
+  get runtimeSettings() {
+    return this.runtimes.get(this.providerId, this.selected);
+  }
+  editRuntime(agent: Agent, settings: Pick<Execution, 'model' | 'effort'>) {
+    this.show('Edit agent', agent.id);
+    this.draft.model = settings.model;
+    this.draft.effort = settings.effort;
+    this.editingRuntime = true;
+  }
+  editingRuntime = false;
+  setModel(model: string) {
+    this.runtimes.set(this.providerId, this.selected, model, '');
+  }
+  setEffort(effort: string) {
+    this.runtimes.set(this.providerId, this.selected, this.runtimeSettings.model, effort);
+  }
+  setPlanner(providerId: string) {
+    this.planner = providerId;
+    this.savePref('planner', providerId);
+    this.sessionId = '';
+  }
+  newWorkspaceDraft() {
+    return { prompt: '', permission: null as boolean | null, isolate: false, runtimes: new RuntimeSelection() };
   }
   get filteredAgents() {
     return this.agents.filter((a) => !this.providerFilter || a.provider === this.providerFilter);
@@ -292,7 +352,10 @@ export class App {
     return this.current?.models ?? (this.providerId === 'codex' ? this.system?.models : []) ?? [];
   }
   get efforts() {
-    return this.models.find((m) => m.id === this.config.model)?.efforts ?? [];
+    return this.models.find((m) => m.id === this.runtimeSettings.model)?.efforts ?? [];
+  }
+  get modelListed() {
+    return this.models.some((m) => m.id === this.runtimeSettings.model);
   }
   get project() {
     return this.config.project || this.system?.workspace || '';
@@ -308,16 +371,32 @@ export class App {
   get delegated() {
     return this.data.runs.filter((r) => r.parentId === this.detailId);
   }
+  get writeCandidates() {
+    return this.agents.filter((agent) =>
+      this.provider(agent.provider)?.available && !this.permissionRestriction(agent));
+  }
+  get writableDelegateNames() {
+    return this.approvedDelegates.map((agent) => agent.name).join(', ');
+  }
+  canConfirmDelivery(run: Run) {
+    return run.status === 'completed' && run.writable && run.outcome !== 'delivered' &&
+      (run.agentId !== 'xeno' ||
+        (this.delegated.some((child) => child.writable) && this.delegated.every((child) => child.status === 'completed')));
+  }
   get totals() {
     return usage(this.data.runs);
   }
   chooseProject(dir: Directory) {
     this.sessionId = this.dependsOn = '';
+    if (dir.path !== this.project) {
+      this.config.isolate = false;
+      this.permissionChoice = null;
+      this.workspaceDraft.isolate = false;
+      this.workspaceDraft.permission = null;
+    }
     this.config.project = dir.path;
     this.drawer = false;
     this.sessionRunId = '';
-    this.config.isolate = false;
-    this.config.writable = false;
     this.close();
   }
   async monitor() {
@@ -470,6 +549,14 @@ export class App {
       if (!res.ok) throw Error();
       const data: Dashboard = await res.json();
       if (seq === this.seq) {
+        for (const agent of data.agents) {
+          const previous = this.agent(agent.id);
+          if (previous && (previous.provider !== agent.provider || previous.model !== agent.model ||
+              previous.effort !== agent.effort)) {
+            this.runtimes.reset(previous);
+            this.workspaceDraft.runtimes.reset(previous);
+          }
+        }
         this.data = data;
         this.revision++;
         this.etag = res.headers.get('ETag');
@@ -500,12 +587,12 @@ export class App {
     );
   }
   select(agent: Agent) {
+    if (agent.id !== this.selected?.id) {
+      this.sessionId = '';
+      this.continuing = false;
+    }
     this.selectedId = agent.id;
-    this.sessionId = '';
-    this.continuing = false;
-    this.config.model = agent.model || '';
-    this.config.effort = agent.effort || '';
-    this.config.writable = false;
+    this.savePref('agent', agent.id);
     this.picker = false;
     this.error = '';
     this.expanded = false;
@@ -517,6 +604,7 @@ export class App {
     );
   }
   show(dialog: string, id = '') {
+    this.editingRuntime = false;
     this.note = '';
     this.review = undefined;
     if (dialog === 'Execution limits' && this.limits) this.editedLimits = structuredClone(this.limits);
@@ -566,24 +654,35 @@ export class App {
     this.error = '';
     try {
       if (approve) {
-        const { approval } = await this.request('approval', body);
+        const run = body as NewRun;
+        const scope = run.agentId === 'xeno' ? { writeAgentIds: this.approvedDelegates.map((agent) => agent.id) } : {};
+        const { approval } = await this.request('approval', { ...run, ...scope });
         body = { ...(body as NewRun), approval };
       }
       const result = await this.request(path, body, method);
       await this.refresh();
       if (path === 'runs') {
-        if (!this.restart && this.prompt === this.pending?.prompt) this.prompt = '';
+        if (this.tab === 'Overview' && !this.restart && this.prompt === this.pending?.prompt) this.prompt = '';
         this.pending = undefined;
         if (!this.restart) this.sessionId = this.dependsOn = '';
         if (!this.restart) this.continuing = false;
-        this.config.writable = false;
         if (this.tab === 'Workspace') {
+          if (this.sessionRunId.startsWith('new')) this.workspaceDraft = this.newWorkspaceDraft();
           this.close();
           this.sessionRunId = result.id;
-        } else this.show('Run details', result.id);
+        } else {
+          if (this.tab === 'Overview') this.permissionChoice = null;
+          this.show('Run details', result.id);
+        }
       } else if (path === 'agents') {
         this.select(result);
         this.close();
+      } else if (method === 'PUT' && path.startsWith('agents/')) {
+        this.runtimes.reset(result);
+        this.workspaceDraft.runtimes.reset(result);
+        this.close();
+      } else if (path.endsWith('/delivery')) {
+        this.show('Run details', result.id);
       } else if (!body || method === 'PUT') this.close();
     } catch (e) {
       this.error = e instanceof Error ? e.message : 'Connection failed.';
@@ -650,30 +749,30 @@ export class App {
     if (this.busy || (!r && !this.available) || this.offline) return;
     if (!r && (!this.selected || !this.prompt.trim() || !this.project)) return;
     const { agentId, prompt } = r ?? { agentId: this.selected.id, prompt: this.prompt };
-    this.restart = !!r;
-    this.pending = {
-      ...options(r ?? this.config),
+    this.approveRun({
+      ...(r ? options(r) : { ...this.config, ...this.runtimeSettings, writable: this.wantsWrite }),
       provider: r?.provider || this.providerId,
       sessionId: r ? '' : this.sessionId,
       dependsOn: r?.dependsOn || (!r ? this.dependsOn : ''),
       agentId,
       prompt,
       project: r?.project || this.project,
-    };
-    if (this.pending.writable) this.show('Approve workspace write');
-    else this.send('runs', this.pending);
+    }, !!r);
   }
   handoff(r: Run) {
     this.compose(this.agents.find((a) => a.id !== r.agentId) ?? this.agents[0], '');
     this.config.project = r.project;
-    this.config.writable = this.config.isolate = false;
+    this.permissionChoice = this.config.isolate = false;
     this.dependsOn = r.id;
     this.continuing = false;
   }
   restore(r: Run) {
     this.compose(this.agent(r.agentId), r.prompt);
-    if (r.agentId === 'xeno') this.planner = r.provider;
-    this.config = options(r);
+    if (r.agentId === 'xeno') this.setPlanner(r.provider);
+    const execution = options(r);
+    this.config = { project: execution.project, isolate: execution.isolate };
+    if (r.provider === this.providerId) this.runtimes.set(r.provider, this.selected, execution.model, execution.effort);
+    this.permissionChoice = execution.writable;
     this.dependsOn = r.dependsOn || '';
   }
   followUp(r: Run) {

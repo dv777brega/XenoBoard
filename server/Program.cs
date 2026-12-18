@@ -71,6 +71,7 @@ ProviderRegistry.Map(app);
 Review.Map(app);
 WorkspaceApi.Map(app);
 McpApi.Map(app);
+ExtensionApi.Map(app);
 
 app.MapGet("/api/events", (BoardStore db, IHostApplicationLifetime lifetime, CancellationToken token) =>
     Results.ServerSentEvents(Changes(db, lifetime, token)));
@@ -110,37 +111,50 @@ app.MapGet("/api/agents/{id}", (string id, BoardStore db) =>
 app.MapGet("/api/runs/{id}", (string id, BoardStore db) =>
     db.GetRun(id) is { } run ? Results.Ok(run) : Error(404, "Run not found."));
 
-app.MapPost("/api/agents", (NewAgent input, BoardStore db, Dispatcher dispatcher, ProviderRegistry providers) =>
+app.MapPost("/api/agents", (NewAgent input, BoardStore db, Dispatcher dispatcher, ProviderRegistry providers, CancellationToken token) =>
+    ValidateAndSaveAgent(null, input, db, dispatcher, providers, token));
+app.MapPut("/api/agents/{id}", (string id, NewAgent input, BoardStore db, Dispatcher dispatcher, ProviderRegistry providers, CancellationToken token) =>
+    ValidateAndSaveAgent(id, input, db, dispatcher, providers, token));
+
+static async Task<IResult> ValidateAndSaveAgent(string? id, NewAgent input, BoardStore db,
+    Dispatcher dispatcher, ProviderRegistry providers, CancellationToken token)
 {
-    lock (dispatcher.Gate) return SaveAgent(null, input, db, providers);
-});
-app.MapPut("/api/agents/{id}", (string id, NewAgent input, BoardStore db, Dispatcher dispatcher, ProviderRegistry providers) =>
-{
+    if (providers.Has(input.Provider) && (input.Model != "" || input.Effort != ""))
+    {
+        var info = await providers.Info(input.Provider, token);
+        if (ProviderRegistry.ModelIssue(info, input.Model, input.Effort) is string issue)
+            return Error(400, issue);
+    }
     lock (dispatcher.Gate) return SaveAgent(id, input, db, providers);
-});
+}
 
 static IResult SaveAgent(string? id, NewAgent input, BoardStore db, ProviderRegistry providers)
 {
-    if (id != null && (id == "xeno" || db.GetAgent(id) == null)) return Error(404, "Agent not found.");
+    var prior = id == null ? null : db.GetAgent(id);
+    if (id != null && (id == "xeno" || prior == null)) return Error(404, "Agent not found.");
     if (!Valid(input.Name, 40) || !Valid(input.Role, 80) || !Valid(input.Instructions, 4000)
         || !Regex.IsMatch(input.Color ?? "", @"\A#[0-9a-fA-F]{6}\z"))
         return Error(400, "Provide a name (1–40), role (1–80), instructions (1–4000), and #RRGGBB color.");
     if (!providers.Has(input.Provider) || input.Minutes is < 1 or > 240 ||
         input.Tools is not ("default" or "files") || input.Access is not ("ask" or "read-only") ||
         input.Avatar is not { Length: <= 64 } || input.Skills is not { Length: <= 4000 } ||
-        input.Mcp == null || input.Model != "" && !ProviderRegistry.SafeModel(input.Model) ||
-        input.Effort == null || !Regex.IsMatch(input.Effort, @"\A[a-z0-9_-]{0,32}\z") ||
+        input.Mcp == null ||
         input.Budget is <= 0 || input.Budget != null && input.Provider != "claude" ||
         input.Tools == "files" && input.Provider is not ("claude" or "ollama"))
         return Error(400, "Check the provider, model, tools, budget and execution limits.");
-    if (input.Mcp != "" && (input.Tools == "files" || id == null || db.GetAgent(id)?.Mcp != input.Mcp))
+    if (input.Mcp != "" && (input.Tools == "files" || prior?.Mcp != input.Mcp))
         return Error(400, "Grant server access explicitly in MCP settings.");
     if (McpApi.Validate(input.Provider, input.Mcp) is string problem) return Error(400, problem);
     foreach (var field in new[]{input.Name, input.Role, input.Instructions, input.Skills, input.Avatar, input.Model})
         if (Secrets.Redact(field) != field) return Error(400, "Keep credentials out of profiles.");
+    var canWrite = input.Access != "read-only" && providers.Get(input.Provider).SupportsWorkspaceWrite;
+    var permission = input.DefaultPermission ?? (canWrite ? prior?.DefaultPermission : null) ?? "read-only";
+    if (permission is not ("read-only" or "workspace-write")) return Error(400, "Choose a valid default permission.");
+    if (permission == "workspace-write" && !canWrite)
+        return Error(400, "Workspace-write is unavailable because this provider or profile is restricted to read-only.");
     var agent = new Agent(id ?? Guid.NewGuid().ToString("N"), input.Name.Trim(), input.Role.Trim(),
         input.Instructions.Trim(), input.Color!, input.Provider, input.Model, input.Effort,
-        input.Avatar, input.Skills, input.Mcp, input.Tools, input.Access, input.Minutes, input.Budget);
+        input.Avatar, input.Skills, input.Mcp, input.Tools, input.Access, input.Minutes, input.Budget, permission);
     if (agent.Name.Equals("XENO", StringComparison.OrdinalIgnoreCase))
         return Error(409, "XENO is reserved for the coordinator.");
     if (!db.SaveAgent(agent)) return Error(409, "An agent with this name already exists.");
@@ -156,7 +170,7 @@ app.MapDelete("/api/agents/{id}", (string id, BoardStore db, Dispatcher dispatch
     }
 });
 
-app.MapPost("/api/runs", async (NewRun input, BoardStore db, ProviderRegistry providers, Dispatcher dispatcher) =>
+app.MapPost("/api/runs", async (NewRun input, BoardStore db, ProviderRegistry providers, Dispatcher dispatcher, CancellationToken token) =>
 {
     if (!Valid(input.AgentId, 128) || !Valid(input.Prompt, 8000) || input.Project == null
         || input.Model == null || input.Effort == null || input.Approval == null || input.Provider == null ||
@@ -173,16 +187,21 @@ app.MapPost("/api/runs", async (NewRun input, BoardStore db, ProviderRegistry pr
     var provider = input.Provider.Length == 0 ? selected.Provider : input.Provider;
     if (!providers.Has(provider) || selected.Id != "xeno" && selected.Provider != provider)
         return Error(400, "Use the profile's configured provider.");
-    var status = await providers.Info(provider);
+    var roster = selected.Id == "xeno" ? db.Agents() : [];
+    var rosterCheck = providers.InspectRoster(roster, token);
+    var status = await providers.Info(provider, token);
+    var runtimes = await rosterCheck;
     lock (dispatcher.Gate)
     {
         var agent = db.GetAgent(input.AgentId);
         if (agent == null) return Error(404, "Agent not found.");
         if (agent != selected) return Error(409, "Agent changed. Review the profile and retry.");
-        if (!status.Available) return Error(503, status.Message);
-        if (agent.Id == "xeno" && db.Agents().Count == 0) return Error(409, "Create a profile before delegating.");
+        if (!status.Available) return Error(503, input.Writable ? $"Workspace-write is unavailable. {status.Message}" : status.Message);
+        if (agent.Id == "xeno" && !roster.SequenceEqual(db.Agents()))
+            return Error(409, "The delegation roster changed. Review the profiles and retry.");
+        if (agent.Id == "xeno" && roster.Count == 0) return Error(409, "Create a profile before delegating.");
         if (dispatcher.Full) return Error(429, "Queue full. Try again later.");
-        var (normalized, error) = Platform.Validate(input, db);
+        var (normalized, error) = Platform.Normalize(input);
         if (error != null) return Error(400, error);
         normalized = normalized with {
             Provider = provider,
@@ -205,6 +224,8 @@ app.MapPost("/api/runs", async (NewRun input, BoardStore db, ProviderRegistry pr
         }
         if (agent.Id == "xeno")
         {
+            if (input.Writable && !ProviderRegistry.CanDelegateWrite(roster, runtimes))
+                return Error(400, "Workspace-write is unavailable because no available delegated profile can write to the workspace.");
             var guards = db.Guards(normalized.Project);
             if (guards.Depth == 0 || guards.Executions < 2)
                 return Error(409, "Delegation disabled by the project limits.");
@@ -212,9 +233,25 @@ app.MapPost("/api/runs", async (NewRun input, BoardStore db, ProviderRegistry pr
         if (input.TaskId.Length > 0 && db.CheckTask(input.TaskId, normalized.Project, agent.Id,
             input.Prompt, input.Writable, input.Isolate, input.DependsOn) is string mismatch)
             return Error(409, mismatch);
-        var run = dispatcher.Submit(agent, normalized);
+        var (writeScope, approvalIssue) = Platform.CheckApproval(input, db);
+        if (approvalIssue != null) return Error(400, approvalIssue);
+        if (agent.Id == "xeno" && input.Writable && !roster.Any(a => writeScope.Contains(a.Id) &&
+            ProviderRegistry.WriteIssue(runtimes[a.Provider], a) == null))
+            return Error(400, "Workspace-write is unavailable for all approved delegates. Review the roster and approve a new run.");
+        var run = dispatcher.Submit(agent, normalized, roster, runtimes, writeScope);
         if (input.TaskId.Length > 0) db.LinkTask(input.TaskId, run.Id);
         return Results.Created($"/api/runs/{run.Id}", run);
+    }
+});
+
+app.MapPost("/api/runs/{id}/delivery", (string id, DeliveryConfirmation input, BoardStore db, Dispatcher dispatcher) =>
+{
+    lock (dispatcher.Gate)
+    {
+        if (db.GetRun(id) == null) return Error(404, "Run not found.");
+        if (!input.Confirm) return Error(400, "Confirm that the project work was delivered.");
+        return db.ConfirmDelivery(id) ? Results.Ok(db.GetRun(id))
+            : Error(409, "Delivery requires a finished workspace-write run or a finished plan with all delegated work complete.");
     }
 });
 
@@ -248,6 +285,9 @@ static bool Valid(string? text, int length) =>
 static IResult Error(int status, string error) => Results.Json(new { error }, statusCode: status);
 record NewAgent(string Name, string Role, string Instructions, string Color,
     string Provider = "codex", string Model = "", string Effort = "", string Avatar = "", string Skills = "",
-    string Mcp = "", string Tools = "default", string Access = "ask", int Minutes = 15, decimal? Budget = null);
+    string Mcp = "", string Tools = "default", string Access = "ask", int Minutes = 15, decimal? Budget = null,
+    string? DefaultPermission = null);
 record NewRun(string AgentId, string Prompt, string Project = "", string Model = "", string Effort = "",
-    bool Writable = false, bool Isolate = false, string Approval = "", string Provider = "", string SessionId = "", string DependsOn = "", string TaskId = "");
+    bool Writable = false, bool Isolate = false, string Approval = "", string Provider = "", string SessionId = "", string DependsOn = "", string TaskId = "",
+    string[]? WriteAgentIds = null);
+record DeliveryConfirmation(bool Confirm);

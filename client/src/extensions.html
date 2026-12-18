@@ -1,0 +1,204 @@
+<div class="tools">
+  <div class="tabs">
+    @for (name of ['Marketplace','Installed','Updates','Teams']; track name) {
+      <button [class.on]="tab===name" (click)="switchTab(name)" [disabled]="busy">
+        {{name}} @if(name==='Installed'){ · {{inventory.installed.length}} }
+        @if(name==='Updates' && updates.size){ · {{updates.size}} }
+      </button>
+    }
+  </div>
+  <button class="secondary" [disabled]="busy" (click)="check()"><x-icon name="RefreshCw"/>Check for updates</button>
+  <button class="primary" [disabled]="busy" (click)="switchTab('Marketplace');custom=true"><x-icon name="Plus"/>Add extension</button>
+</div>
+@if (error) { <p class="warn" role="alert">{{error}}</p> }
+@if (busy) { <p role="status">Checking extension data…</p> }
+@if (notice) { <p class="lit" role="status">{{notice}}</p> }
+@if (preview; as v) {
+  @let p = v.package;
+  <section class="inspect">
+    <div class="row"><h2>Review {{p.name}}</h2><button (click)="preview=undefined" [disabled]="busy">Back</button></div>
+    <p>{{p.kind}} · {{p.provider}} · {{p.version}}</p>
+    <code>{{p.source}} {{p.path}}</code>
+    @if(p.revision){<p>Marketplace commit · {{p.revision}}</p>}
+    @for (permission of p.permissions;track $index) {<p class="queued">{{permission}}</p>}
+    @if(p.dependencies.length){
+      <details><summary>Dependencies and scripts · excluded from installation</summary>
+        @for(d of p.dependencies;track $index){<pre>{{d}}</pre>}
+      </details>
+    }
+    @if(p.manifest){<details><summary>Manifest and declarations</summary><pre>{{p.manifest}}</pre></details>}
+    @if(p.instructions){<details><summary>Instructions · {{p.instructions.length}} characters per task</summary><pre>{{p.instructions}}</pre></details>}
+    <h3>Installation</h3>
+    <pre>{{p.commands}}</pre>
+    @if(p.kind==='Plugin' && p.provider!=='portable'){
+      <p>The provider uses an isolated staging directory. XenoBoard keeps reviewed skills in SQLite and sends them to assigned tasks. Provider hooks and bundled executables are excluded.</p>
+    }
+    @if(p.hook){
+      <pre>{{p.hook}}</pre>
+      @if(!inventory.hooks){<p class="warn">Unsupported on this system. The isolated hook runtime is missing.</p>}
+      <label><input type="checkbox" [checked]="trust" (change)="trust=$any($event.target).checked"> I approve this version of the beforeTask script.</label>
+    }
+    <small>SHA-256 · {{v.digest}}</small>
+    <div class="actions">
+      <button class="primary" [disabled]="busy || existing?.digest===v.digest || (!!p.hook && (!trust || !inventory.hooks))" (click)="install()">
+        {{existing?.digest===v.digest?'Already installed':existing?'Approve update':'Approve installation'}}
+      </button>
+    </div>
+  </section>
+} @else {
+  @if(tab==='Marketplace'){
+    <div class="tools">
+      <select aria-label="Marketplace source" [value]="market" (change)="changeMarket($any($event.target).value)" [disabled]="busy">
+        <option value="">XenoBoard catalog</option><option value="codex">Codex marketplace</option><option value="claude">Claude Code marketplace</option>
+      </select>
+      <select aria-label="Installation format" [value]="provider" (change)="provider=$any($event.target).value">
+        <option value="portable">Portable instructions</option>
+        @for(r of native;track r.id){<option [value]="r.id">{{r.name}} · skills plugin</option>}
+      </select>
+      <details class="runtime"><summary>Runtime support</summary>
+        @for(r of runtimes;track r.id){<p>{{r.name}} {{r.version}} · {{r.native?'Skills plugin supported':'Native format unsupported'}} · {{r.available?'Ready':'Unavailable'}}</p>}
+        <p>Portable instructions work with all configured runtimes. MCP requires trusted Claude Code endpoints.</p>
+      </details>
+    </div>
+    @if(custom){
+      <section>
+        <div class="row"><h2>Custom extension</h2><button (click)="custom=false;folder=false">Close</button></div>
+        <label for="extension-source">GitHub repository or absolute folder path</label>
+        <input id="extension-source" [value]="input" (input)="input=$any($event.target).value" placeholder="https://github.com/owner/repository">
+        <label for="extension-path">Subdirectory (optional)</label>
+        <input id="extension-path" [value]="subpath" (input)="subpath=$any($event.target).value" placeholder="skills/my-skill">
+        <div class="actions">
+          <button class="primary" [disabled]="busy||!input.trim()" (click)="local()">Inspect source</button>
+          <button class="secondary" (click)="folder=!folder"><x-icon name="FolderOpen"/>Browse folders</button>
+          <button class="secondary" (click)="file.click()"><x-icon name="Upload"/>Import SKILL.md</button>
+          <input #file hidden type="file" accept=".md" (change)="upload(file)">
+        </div>
+        @if(folder){<x-directory [initial]="app.project" [chooseLabel]="'Use folder'" (projectChosen)="input=$event.path;subpath='';folder=false"/>}
+      </section>
+    }
+  }
+  <input class="search" type="search" aria-label="Search extensions" placeholder="Search {{tab.toLowerCase()}}…" [value]="query" (input)="query=$any($event.target).value">
+  @if(tab==='Marketplace'){
+    <div class="grid">
+      @for(e of results;track e.source+e.path+e.name){
+        <section>
+          <div class="row"><x-icon [name]="e.endpoint?'Cable':e.kind==='Skill'?'BookOpen':'Package'"/><h2>{{e.name}}</h2><small>{{e.kind}}</small></div>
+          <p>{{e.description}}</p>
+          <a target="_blank" rel="noopener noreferrer" [href]="e.source">{{e.source.replace('https://github.com/','')}} ↗</a>
+          <div class="actions">
+            @if(e.unsupported){<small>Unsupported marketplace source</small>}
+            @else if(installed(e);as item){
+              <button class="secondary" (click)="switchTab('Installed');select(item)">Manage installed</button>
+            } @else if(e.endpoint && !trusted(e.endpoint)){
+              <small>Unsupported here · requires trusted HTTP endpoint “{{e.endpoint}}”</small>
+              <button class="lit" (click)="app.go('MCP')">MCP settings</button>
+            } @else {
+              <button class="secondary" [disabled]="busy" (click)="inspect(e)">Inspect <x-icon name="ArrowRight"/></button>
+            }
+          </div>
+        </section>
+      } @empty {<p>No matching extensions.</p>}
+    </div>
+    @if(inventory.servers.length){
+      <h2>Trusted MCP endpoints</h2>
+      <div class="actions">@for(s of inventory.servers;track s.name){
+        <button class="secondary" (click)="review({source:'mcp:'+s.name,path:'',provider:'portable'})">Inspect {{s.name}}</button>
+      }</div>
+    }
+  } @else if(tab==='Teams'){
+    @if(team;as draft){
+      <section>
+        <div class="row"><h2>Customize preset</h2><button (click)="team=undefined">Close</button></div>
+        <label>Preset name<input [value]="draft.name" (input)="draft.name=$any($event.target).value"></label>
+        <label>Recommendations<input [value]="draft.recommendations" (input)="draft.recommendations=$any($event.target).value"></label>
+        @for(role of draft.roles;track $index){
+          <label>Agent name<input maxlength="40" [value]="role.name" (input)="role.name=$any($event.target).value"></label>
+          <label>Role<input maxlength="80" [value]="role.role" (input)="role.role=$any($event.target).value"></label>
+          <label>Instructions<textarea maxlength="4000" [value]="role.instructions" (input)="role.instructions=$any($event.target).value"></textarea></label>
+          <button class="warn" [disabled]="draft.roles.length===1" (click)="draft.roles.splice($index,1)">Remove role</button>
+        }
+        <div class="actions">
+          <button class="secondary" [disabled]="draft.roles.length>=12" (click)="draft.roles.push({name:'',role:'',instructions:''})">Add role</button>
+          <button class="primary" [disabled]="busy||!draft.name.trim()" (click)="reviewTeam()">Review preset</button>
+        </div>
+      </section>
+    }
+    <p>Choose a role to configure its profile. Recommendations are optional.</p>
+    <div class="grid">
+      @for(team of teams;track team.name){@if(match(team.name,team.recommendations)){
+        <section><h2>{{team.name}}</h2><p>Recommended · {{team.recommendations}}</p>
+          @for(role of team.roles;track role.name){<button class="role" (click)="profile(role)"><x-icon name="Plus"/>{{role.name}}</button>}
+          <button class="secondary" (click)="editTeam(team.name,team.recommendations,team.roles)">Customize preset</button>
+        </section>
+      }}
+    </div>
+  } @else {
+    @for(item of visible;track item.id){
+      @let p = item.package;
+      <section>
+        <div class="row">
+          <h2>{{p.name}}</h2><small [class.lit]="item.enabled">{{item.enabled?'Enabled':'Disabled'}}</small>
+          <small>{{p.kind}} · {{p.provider}} · {{p.version}} · {{item.digest.slice(0,8)}}</small>
+          <button class="secondary" (click)="select(item)">Manage</button>
+          @if(updates.has(item.id)){<button class="primary" (click)="review(source(item))">Review update</button>}
+        </div>
+        @if(selected?.id===item.id){
+          <p>{{p.source}} {{p.path}}</p>
+          @for(permission of p.permissions;track $index){<p>{{permission}}</p>}
+          @if(p.instructions){<details><summary>Installed instructions</summary><pre>{{p.instructions}}</pre></details>}
+          @if(p.hook || p.mcp){<pre>{{p.hook || p.manifest}}</pre>}
+          <div class="actions">
+            @if(item.enabled){<button class="secondary" (click)="change(item,'disable')">Disable</button>}
+            @else {<button class="secondary" (click)="pending='enable'">Enable</button>}
+            @if(item.previous){<button class="secondary" (click)="pending='rollback'">Roll back</button>}
+            <button class="warn" (click)="pending='remove'">Uninstall</button>
+          </div>
+          @if(pending){
+            <div class="actions">
+              <button class="primary" [disabled]="busy" (click)="change(item,pending)">Confirm {{pending}}</button>
+              <button (click)="pending=''">Cancel</button>
+            </div>
+          }
+          @if(p.roles;as roles){
+            @if(p.recommendations){<p>Recommended · {{p.recommendations}}</p>}
+            <button class="secondary" (click)="editTeam(p.name,p.recommendations||'',roles)">Customize preset</button>
+            @for(role of roles;track $index){<button class="role" [disabled]="!item.enabled" (click)="profile(role)">Create {{role.name}} profile</button>}
+          } @else {
+            <h3>Assignments</h3>
+            @for(b of item.bindings;track $index){
+              <div class="actions">
+                <span>{{b.agentId?(app.agent(b.agentId)?.name||'Archived agent'):b.project||'Global'}}</span>
+                <button (click)="change(item,'unassign',b)">Remove assignment</button>
+              </div>
+            } @empty {<p>No assignments. Enable and assign this extension to use it.</p>}
+            <div class="actions">
+              <select aria-label="Assignment scope" [value]="scope" (change)="scope=$any($event.target).value">
+                <option value="agent">Individual agent</option>
+                @if(p.kind!=='MCP'){<option value="project">This project</option><option value="global">Global</option>}
+              </select>
+              @if(scope==='agent'){
+                <select aria-label="Extension agent" [value]="agentId" (change)="agentId=$any($event.target).value">
+                  <option value="">Select agent</option>
+                  @for(a of app.agents;track a.id){
+                    <option [value]="a.id" [selected]="a.id===agentId" [disabled]="!compatible(a,p)">{{a.name}} · {{a.provider}} {{compatible(a,p)?'':'· unsupported'}}</option>
+                  }
+                </select>
+              } @else {<small>All compatible workers · {{scope==='project'?app.project:'all projects'}}</small>}
+              <button class="primary" [disabled]="busy||(scope==='agent'&&!agentId)||(scope==='project'&&!app.project)" (click)="change(item,'assign',binding)">Approve assignment</button>
+            </div>
+          }
+        }
+      </section>
+    } @empty {<p>{{tab==='Updates'?'Check for updates to compare installed sources.':'No matching managed extensions.'}}</p>}
+    @if(tab==='Installed'){
+      <h2>Detected outside XenoBoard</h2>
+      @for(e of inventory.external;track e.source){
+        @if(match(e.name,e.provider)){
+          <div class="external"><small>{{e.provider}}</small><span>{{e.name}}</span>
+            <button class="lit" (click)="review({source:e.source,path:'',provider:'portable'})">Inspect for import</button>
+          </div>
+        }
+      } @empty {<p>No external installations detected.</p>}
+    }
+  }
+}

@@ -9,11 +9,16 @@ record ProviderInfo(string Id, string Name, bool Installed, string Version, bool
     UsageWindow? Window = null);
 record UsageWindow(string Type, string Status, double? Utilization, DateTime? Reset);
 record ProviderProgress(string Output, string Terminal = "", long? InputTokens = null,
-    long? CachedInputTokens = null, long? OutputTokens = null, string? SessionId = null, string Events = "[]");
-record ProviderSession(Agent Agent, Run Run, string Directory, Coordinator? Plan);
+    long? CachedInputTokens = null, long? OutputTokens = null, string? SessionId = null, string Events = "[]",
+    string? ReportedModel = null);
+record ProviderSession(Agent Agent, Run Run, string Directory, Coordinator? Plan)
+{
+    public string[] PluginDirectories { get; init; } = [];
+}
 interface IAgentProvider
 {
     string Id { get; }
+    bool SupportsWorkspaceWrite { get; }
     Task<ProviderInfo> Inspect(CancellationToken token);
     ProviderSession CreateSession(Agent agent, Run run, string directory, Coordinator? plan)
         => new(agent, run, directory, plan);

@@ -39,7 +39,11 @@
       @for(a of profiles;track a.id){<option [value]="a.id">{{a.name}}</option>}
     </select>
     @if(agent;as a){
-      <p>Current access · {{attached(a).join(', ')||'None'}}</p>
+      <p>Current access · {{attached(a).join(', ')||'No direct grants'}}</p>
+      @for(extension of extensions;track $index){
+        <p [class.warn]="!extension.valid">Extension · {{extension.name}} {{extension.valid?'':'· allowlist changed'}}</p>
+      }
+      @if(extensions.length){<button class="secondary" (click)="app.go('Extensions')">Manage extension grants</button>}
       @if(a.mcp&&!a.mcp.startsWith(catalog?.digest+':')){<p class="warn">The allowlist changed. Approve again or revoke access before running.</p>}
       @if(a.tools==='files'){<p class="warn">This profile accepts file tools only.</p>}
       @if(!review){
@@ -50,12 +54,14 @@
           </label>
         }
         <div class="actions">
-          @if(a.mcp){<button class="danger" (click)="pending=[];review=true">Revoke all</button>}
+          @if(a.mcp||extensions.length){<button class="danger" (click)="pending=[];review=true">Revoke all</button>}
           @if(pending.length){<button class="primary" (click)="review=true">Review permissions</button>}
         </div>
       }@else{
         <article>
           <b>{{pending.length ? 'Approve access for ' : 'Revoke access for '}}{{a.name}}?</b>
+          @if(!pending.length){<p>This also removes MCP extension assignments for this profile.</p>}
+          @else if(extensions.length){<p>Existing extension grants remain active.</p>}
           @for(s of picked;track s.name){
             <code>{{s.url}}</code><p>{{s.tools.join(', ')}}</p>
           }

@@ -2,7 +2,7 @@ import { ChangeDetectionStrategy } from '@angular/core';
 import { Component, Input, ChangeDetectorRef, inject } from '@angular/core';
 import { DatePipe, DecimalPipe } from '@angular/common';
 import type { App } from './main';
-import { Agent, Run, NewRun, Review, active, supports, coordinator } from './models';
+import { Agent, Run, NewRun, Review, active, supports, coordinator, workspaceWriteDefault } from './models';
 import { SymbolIcon, Icon } from './icons';
 import { ProviderBrand } from './provider-brand';
 import { Transcript } from './transcript';
@@ -26,13 +26,10 @@ export class Workspace {
 
   search = '';
   filter = '';
-  prompt = '';
   terminal = true;
   history = true;
   narrow = false;
   panel = false;
-  write = false;
-  isolate = false;
   left = 234;
   right = 290;
   bottom = 190;
@@ -42,9 +39,8 @@ export class Workspace {
   waiting = false;
   priorEvents = '';
   draftAgent = '';
-  model = '';
-  effort = '';
   private requested = '';
+  private followup = { prompt: '', permission: null as boolean | null, isolate: false };
 
   private all = false;
   get sessions() {
@@ -65,14 +61,32 @@ export class Workspace {
     this.all = value;
     this.retain('all', value);
   }
-  get runtime() {
-    return this.app.provider(this.agent === coordinator ? this.app.planner : this.agent?.provider || '');
+  get providerId() {
+    return this.agent === coordinator ? this.run?.provider || this.app.planner : this.agent?.provider || '';
   }
-  get writable() {
-    return (
-      this.agent === coordinator ||
-      (this.agent?.access !== 'read-only' && supports(this.runtime, 'write'))
-    );
+  get runtime() {
+    return this.app.provider(this.providerId);
+  }
+  get draft() {
+    return this.run ? this.followup : this.app.workspaceDraft;
+  }
+  get writeRestriction() {
+    return this.app.permissionRestriction(this.agent, this.providerId);
+  }
+  get wantsWrite() {
+    return this.draft.permission ?? workspaceWriteDefault(this.agent);
+  }
+  get runtimeSettings() {
+    return this.run ?? this.app.workspaceDraft.runtimes.get(this.providerId, this.agent);
+  }
+  get modelListed() {
+    return this.runtime?.models.some(m => m.id === this.runtimeSettings.model) ?? false;
+  }
+  setModel(model: string) {
+    this.app.workspaceDraft.runtimes.set(this.providerId, this.agent, model, '');
+  }
+  setEffort(effort: string) {
+    this.app.workspaceDraft.runtimes.set(this.providerId, this.agent, this.runtimeSettings.model, effort);
   }
   get native() {
     return !!(
@@ -92,7 +106,7 @@ export class Workspace {
     );
   }
   get efforts() {
-    return this.runtime?.models.find((m) => m.id === this.model)?.efforts || [];
+    return this.runtime?.models.find((m) => m.id === this.runtimeSettings.model)?.efforts || [];
   }
   ngOnInit() {
     this.narrow = window.innerWidth < 900;
@@ -112,7 +126,8 @@ export class Workspace {
       const selected = a.sessionRunId.startsWith('new')
         ? undefined
         : (a.source(a.sessionRunId) ?? this.sessions[0]);
-      this.set(selected);
+      const draftId = a.sessionRunId.startsWith('new-') ? a.sessionRunId.slice(4) : a.pref('ws-agent');
+      this.set(selected, a.agent(draftId || '') ?? a.selected);
     }
     if (this.run) {
       const current = a.source(this.run.id);
@@ -137,20 +152,19 @@ export class Workspace {
     this.app.savePref('ws-' + key, value);
   }
   set(run?: Run, agent = this.app.selected) {
-    this.app.sessionRunId = this.requested = run?.id || 'new';
+    this.app.sessionRunId = this.requested = run?.id || (agent ? 'new-' + agent.id : 'new');
+    if (!run && agent) this.retain('agent', agent.id);
 
     this.app.copied = false;
     this.run = run;
     this.draftAgent = agent?.id || '';
     this.agent = run ? this.app.agent(run.agentId) : agent;
-    if (this.agent === coordinator && run) this.app.planner = run.provider;
-    this.prompt = this.search = this.message = this.priorEvents = '';
+    this.search = this.message = this.priorEvents = '';
     this.patch = undefined;
     this.events = [];
-    this.waiting = this.write = this.isolate = false;
+    this.waiting = false;
+    this.followup = { prompt: '', permission: null, isolate: false };
     this.mode = 'Conversation';
-    this.model = run?.model || this.agent?.model || '';
-    this.effort = run?.effort || this.agent?.effort || '';
     if (window.innerWidth < 900) this.history = false;
   }
   toggle(panel: 'history' | 'panel' | 'terminal') {
@@ -230,7 +244,7 @@ export class Workspace {
   submit() {
     if (
       this.app.busy ||
-      !this.prompt.trim() ||
+      !this.draft.prompt.trim() ||
       this.archived ||
       !this.agent ||
       !this.runtime?.available ||
@@ -240,13 +254,13 @@ export class Workspace {
     const run = this.run;
     const body: NewRun = {
       provider: this.runtime.id,
-      prompt: this.prompt,
-      model: this.model,
-      effort: this.effort,
+      prompt: this.draft.prompt,
+      model: this.runtimeSettings.model,
+      effort: this.runtimeSettings.effort,
       agentId: this.agent.id,
       project: this.working,
-      writable: this.writable && this.write,
-      isolate: this.isolate && !this.native,
+      writable: this.wantsWrite,
+      isolate: this.draft.isolate && !this.native,
       dependsOn: '',
       sessionId: this.native ? run?.sessionId || '' : '',
     };

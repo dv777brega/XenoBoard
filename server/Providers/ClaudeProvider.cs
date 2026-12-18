@@ -34,6 +34,7 @@ sealed class ClaudeProvider() : CliProvider("claude", "Claude Code",
             "--include-partial-messages", "--permission-mode","dontAsk", "--strict-mcp-config",
             "--disable-slash-commands", "--tools",tools };
         tools += McpApi.Configure(plan == null ? agent.Mcp : "", args);
+        foreach (var plugin in session.PluginDirectories) args.AddRange(["--plugin-dir",plugin]);
         if (tools.Length != 0) args.AddRange(["--allowedTools", tools]);
         if (run.Model.Length > 0) args.AddRange(["--model", run.Model]);
         if (run.Effort.Length > 0) args.AddRange(["--effort", run.Effort]);

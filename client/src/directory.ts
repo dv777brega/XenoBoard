@@ -53,13 +53,14 @@ import { Directory } from './models';
         }}</small
       >
       <button class="primary" [disabled]="loading || !!error" (click)="choose()">
-        Use project
+          {{ chooseLabel }}
       </button>
     </div>
   `,
 })
 export class ProjectDirectory {
   @Input() initial = '';
+  @Input() chooseLabel = 'Use project';
   @Output() projectChosen = new EventEmitter<Directory>();
   cd = inject(ChangeDetectorRef);
   path = '';

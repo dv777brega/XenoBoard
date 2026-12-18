@@ -33,7 +33,11 @@ switch (args[0]) {
       assert.equal(option('--model'), 'test')
       assert.match(args.join(' '), /model_reasoning_effort.*low/)
     }
-    emit({type: 'thread.started', thread_id: 'fixture'})
+    if (prompt.includes('TEST_SECOND')) {
+      assert.equal(option('--model'), 'second')
+      assert.ok(args.includes('model_reasoning_effort="high"'))
+    }
+    emit({type: 'thread.started', thread_id: 'fixture', model:option('--model')})
     emit({type: 'turn.started'})
     if (prompt.includes('WAIT_FOR_CANCEL')) {
       message('Ready ' + process.pid)
@@ -51,10 +55,15 @@ switch (args[0]) {
       process.exit(0)
     }
     if (planning) {
-      JSON.parse(await readFile(option('--output-schema'), 'utf8'))
-      const tasks = ['architect', 'sentinel'].map(agentId => ({
-        agentId, prompt: prompt.includes('TEST_WRITE') ? 'TEST_WRITE ' + agentId : 'Review ' + agentId
-      }))
+      const schema = JSON.parse(await readFile(option('--output-schema'), 'utf8'))
+      assert.ok(schema.properties.tasks.items.required.includes('access'))
+      const roster = JSON.parse(prompt.match(/^Roster: (.+)$/m)[1])
+      const tasks = ['architect', 'sentinel'].map(agentId => {
+        const mayWrite = roster.find(profile => profile.id === agentId)?.allowedAccess.includes('workspace-write')
+        const writable = (mayWrite || prompt.includes('TEST_FORCE_WRITE')) && prompt.includes('TEST_WRITE')
+        return {agentId, prompt: `${writable ? 'TEST_WRITE' : 'Review'} ${agentId}`,
+          access: writable ? 'workspace-write' : 'read-only'}
+      })
       if (prompt.includes('TEST_BAD_PLAN')) tasks[1].agentId = 'xeno'
       if (prompt.includes('TEST_MULTI')) {
         tasks[0].prompt = 'TEST_ARTIFACT'
@@ -62,6 +71,9 @@ switch (args[0]) {
         tasks[1].dependsOn = ['architect']
       }
       message(JSON.stringify({tasks}))
+    } else if (prompt.includes('TEST_EXTENSIONS') || prompt.includes('Review architect') || prompt.includes('Review sentinel')) {
+      const markers = prompt.match(/EXT_MARKER_[A-Z]+/g)
+      message(markers?.join(',') || 'Fixture reply')
     } else if (prompt.includes('TEST_CONTEXT')) {
       assert.match(prompt, /saved detail/)
       assert.match(prompt, /targeted detail/)
@@ -70,7 +82,7 @@ switch (args[0]) {
         'XENO_MESSAGE ' + JSON.stringify({to:'user', kind:'question', text}))].join('\n'))
     } else if (prompt.includes('TEST_ARTIFACT')) {
       message('Review artifact: sample.mjs')
-    } else if (write) {
+    } else if (write && !prompt.includes('TEST_NO_CHANGES')) {
       assert.equal(await readFile('README.md', 'utf8'), 'Baseline')
       await writeFile('fixture.txt', 'Edited')
       message('Edited ' + process.cwd())

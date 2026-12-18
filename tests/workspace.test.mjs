@@ -38,7 +38,7 @@ test('task dependencies require completed runs and reject cycles, duplicates and
 })
 
 test('writable tasks bind approval to one task and require review before completion', async t => {
-  const {request, project, submit, wait, hub} = await workspace(t)
+  const {request, project, submit, wait, hub, restart} = await workspace(t)
   const input = {project, agentId:'architect', prompt:'TEST_WRITE', title:'Edit', writable:true}
   const {id} = await request('tasks', 201, input)
   const job = {...input, taskId:id}
@@ -47,9 +47,17 @@ test('writable tasks bind approval to one task and require review before complet
   await request('runs', 400, job)
   const grant = await request('approval', 200, job)
   await request('runs', 400, {...input, ...grant})
-  await wait((await submit({...job, ...await request('approval', 200, job)})).id)
-  assert.equal((await hub()).tasks[0].status, 'reviewing')
-  assert.equal((await request(stage, 200, {status:'completed'})).status, 'completed')
+  const run = await wait((await submit({...job, ...await request('approval', 200, job)})).id)
+  const reviewing = (await hub()).tasks[0]
+  assert.equal(reviewing.status, 'reviewing')
+  assert.equal(reviewing.effectivePermission, 'workspace-write')
+  assert.equal(reviewing.outcome, 'finished')
+  const accepted = await request(stage, 200, {status:'completed'})
+  assert.equal(accepted.status, 'completed')
+  assert.equal(accepted.outcome, 'delivered')
+  await restart()
+  assert.equal((await request('runs/' + run.id)).outcome, 'delivered')
+  assert.equal((await hub()).tasks[0].outcome, 'delivered')
 })
 
 test('messages, memory attribution, targeted context and project limits survive restart', async t => {

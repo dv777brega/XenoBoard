@@ -12,6 +12,7 @@ export interface Agent {
   mcp: string;
   tools: string;
   access: string;
+  defaultPermission: Permission;
   minutes: number;
   budget: number | null;
 }
@@ -30,7 +31,12 @@ export interface NewRun extends Execution {
   sessionId: string | null;
   dependsOn: string;
 }
+export type Permission = 'read-only' | 'workspace-write';
 export interface Run extends NewRun {
+  reportedModel?: string | null;
+  effectivePermission?: Permission;
+  permissionWarning?: string;
+  outcome?: string;
   events?: string;
   id: string;
   status: string;
@@ -82,6 +88,48 @@ export const options = (r: Execution): Execution => ({
   writable: !!r.writable,
   isolate: !!r.isolate,
 });
+export const permissionLabel = (permission: Permission) =>
+  permission === 'workspace-write' ? 'Workspace-write' : 'Read-only';
+export const runPermission = (r: Run) =>
+  permissionLabel(r.effectivePermission ?? (r.writable && r.agentId !== 'xeno' ? 'workspace-write' : 'read-only'));
+export const runModel = (r: Run) =>
+  r.reportedModel || (r.model ? r.model + ' (requested)' : 'Provider default (unreported)');
+export const outcomeLabel = (outcome?: string) =>
+  outcome === 'delivered' ? 'Delivered' :
+    outcome === 'delegated' ? 'Tasks dispatched' :
+      outcome === 'finished' ? 'Run finished' : '';
+
+export const workspaceWriteDefault = (agent?: Agent) => agent?.defaultPermission === 'workspace-write';
+
+export function writeRestriction(agent: Agent | undefined, provider: Provider | undefined, label: string) {
+  if (agent?.id === coordinator.id) return '';
+  if (agent?.access === 'read-only') return `${agent.name} is restricted to read-only access in its profile.`;
+  if (!provider) return 'The provider capabilities are unavailable.';
+  return supports(provider, 'write') ? '' : `${label} supports read-only access only.`;
+}
+
+export const implementationPrompt = (prompt: string) =>
+  /\b(?:implement|fix|refactor|patch|modify|edit|write|rewrite|create|add|remove|delete|update|build|install|migrate|repair|rename|replace|deploy|deliver)\b/i.test(prompt);
+
+export class RuntimeSelection {
+  private readonly overrides = new Map<string, { model: string; effort: string }>();
+
+  get(providerId: string, agent?: Agent) {
+    return this.overrides.get(agent?.id + '/' + providerId) ??
+      { model: agent?.model ?? '', effort: agent?.effort ?? '' };
+  }
+
+  set(providerId: string, agent: Agent | undefined, model: string, effort: string) {
+    if (!agent) return;
+    const key = agent.id + '/' + providerId;
+    if (!model) this.overrides.delete(key);
+    else this.overrides.set(key, { model, effort });
+  }
+
+  reset(agent: Agent) {
+    this.overrides.delete(agent.id + '/' + agent.provider);
+  }
+}
 export function usage(runs: Run[]) {
   const reported = runs.filter((r) => r.inputTokens != null || r.outputTokens != null);
   const sum = (field: 'inputTokens' | 'outputTokens' | 'cachedInputTokens') =>
@@ -112,6 +160,7 @@ export function emptyAgent(): Agent {
     mcp: '',
     tools: 'default',
     access: 'ask',
+    defaultPermission: 'read-only',
     minutes: 15,
     budget: null,
   };

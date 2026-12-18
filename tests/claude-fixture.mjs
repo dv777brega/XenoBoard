@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { appendFile, writeFile } from 'node:fs/promises'
+import { appendFile, writeFile, readFile, cp } from 'node:fs/promises'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 
@@ -11,7 +11,18 @@ const args = process.argv.slice(2)
 const option = key => args.includes(key) ? args[args.indexOf(key) + 1] : undefined
 const emit = value => console.log(JSON.stringify(value))
 const path = name => join(process.env.HOME, name)
-if (args.includes('--version')) {
+if (args.includes('--help')) {
+  console.log(args[0]!=='plugin'?'--plugin-dir':args[1]==='install'?'--scope':'source')
+} else if (args[0]==='plugin') {
+  assert.equal(process.env.CLAUDE_CONFIG_DIR,path('.claude'))
+  assert.equal(process.cwd(),process.env.HOME)
+  if (args[1]==='marketplace') {
+    assert.deepEqual(args.slice(2),['add',path('market')])
+  } else {
+    assert.deepEqual(args.slice(1),['install','reviewed@xenoboard','--scope','user'])
+    await cp(path('market/plugins/reviewed'),path('.claude/plugins/cache/xenoboard/reviewed/1.0.0'),{recursive:true})
+  }
+} else if (args.includes('--version')) {
   console.log('2.1.341 (Claude Code)')
 } else if (args[0] === 'auth' && args[1] === 'status') {
   const loggedIn = !existsSync(path('signed-out'))
@@ -28,6 +39,18 @@ if (args.includes('--version')) {
   let prompt = ''
   for await (const chunk of process.stdin.setEncoding('utf8')) prompt += chunk
   assert.ok(prompt.trim())
+  if (prompt.includes('TEST_PLUGIN')) {
+    const dir=option('--plugin-dir')
+    const manifest=JSON.parse(await readFile(join(dir,'.claude-plugin/plugin.json')))
+    assert.match(manifest.name,/^xb-[a-f0-9]+$/)
+    assert.equal(manifest.hooks,undefined)
+    assert.equal(existsSync(join(dir,'hooks')),false)
+    assert.match(await readFile(join(dir,'skills',manifest.name,'SKILL.md'),'utf8'),/EXT_MARKER_NATIVE/)
+    assert.match(prompt,/EXT_MARKER_NATIVE/)
+  } else {
+    assert.equal(option('--plugin-dir'),undefined)
+    assert.doesNotMatch(prompt,/EXT_MARKER_NATIVE/)
+  }
   const tools = option('--tools') || ''
   assert.doesNotMatch(tools, /Bash|Task|Agent|WebFetch/)
   if (prompt.includes('TEST_MCP')) {
@@ -53,7 +76,12 @@ if (args.includes('--version')) {
   }
   const resume = option('--resume')
   const session_id = resume ?? randomUUID()
-  emit({type:'system', subtype:'init', session_id, tools:tools.split(','), model:option('--model') || 'default'})
+  if ((prompt + args.join(' ')).includes('TEST_SONNET')) {
+    assert.equal(option('--model'), 'sonnet')
+    assert.equal(option('--effort'), 'medium')
+  }
+  const model = option('--model') === 'sonnet' ? 'sonnet-fixture-version' : option('--model') || 'default'
+  emit({type:'system', subtype:'init', session_id, tools:tools.split(','), model})
   const block = value => emit({type:'assistant', session_id, message:{role:'assistant', content:[value]}})
   const reply = text => block({type:'text',text})
   if (prompt.includes('TEST_LIMIT')) {
@@ -97,7 +125,7 @@ if (args.includes('--version')) {
     process.exit(0)
   }
   if (args.includes('--json-schema')) {
-    const plan = {tasks:[{agentId:'architect',prompt:'Review fixture',dependsOn:[]}]}
+    const plan = {tasks:[{agentId:'architect',prompt:'Review fixture',dependsOn:[],access:'read-only'}]}
     emit({type:'result', subtype:'success', structured_output:plan, is_error:false, session_id, result:''})
   } else {
     reply(text)

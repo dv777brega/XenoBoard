@@ -87,7 +87,9 @@ test('Claude Code provider protocol', async t => {
     }
   })
   await t.test('invalid profile settings and unauthorized writes are rejected', async () => {
-    for (const invalid of [{provider:'unknown'}, {minutes:-1}, {tools:'shell'}, {access:'all'}]) {
+    for (const invalid of [{provider:'unknown'}, {minutes:-1}, {tools:'shell'}, {access:'all'},
+      {defaultPermission:'all'}, {defaultPermission:'workspace-write', access:'read-only'},
+      {defaultPermission:'workspace-write', provider:'gemini', tools:'default', budget:null}]) {
       await request('agents', 400, {...agent, name:'Invalid', ...invalid})
     }
     const reader = await request('agents', 201, {...agent, name:'Reader', access:'read-only'})
@@ -96,6 +98,7 @@ test('Claude Code provider protocol', async t => {
     await request('runs', 400, {...job, provider:'codex'})
     const approval = await fetchWithGrant(write)
     assert.equal(approval.status, 400)
+    assert.match((await approval.json()).error, /restricted to read-only in its profile/)
     assert.ok(!existsSync(join(workspace,'addition.txt')))
   })
   async function fetchWithGrant(job) {
@@ -143,9 +146,53 @@ test('Claude Code provider protocol', async t => {
     assert.ok(!existsSync(path))
     const updated = await request(base + '/review')
     await request(base + '/merge', 200, {digest:updated.digest,confirm:true})
+    assert.equal((await request(base)).outcome, 'delivered')
     assert.equal(await readFile(path, 'utf8'), 'changed\n')
     assert.ok((await request(base + '/review')).conflict)
   })
+})
+
+test('profiles and delegated runs retain independent provider settings across restarts', async t => {
+  const {request, submit, wait, restart} = await setup(t)
+  const save = (profile) => request('agents/' + profile.id, 200, profile, 'PUT')
+  const author = await save({...await request('agents/architect'), model:'second', effort:'high',
+    instructions:'TEST_SECOND', defaultPermission:'workspace-write'})
+  const reviewer = await save({...await request('agents/sentinel'), model:'test', effort:'low',
+    instructions:'TEST_MODEL', access:'read-only'})
+  const delegate = async () => {
+    const plan = await wait((await submit({agentId:'xeno', prompt:'Inspect both', model:'test', effort:'low'})).id)
+    const children = (await request('dashboard')).runs.filter(r => r.parentId === plan.id)
+    assert.equal(children.length, 2)
+    const results = await Promise.all(children.map(child => wait(child.id)))
+    return Object.fromEntries(results.map(r => [r.agentId, r]))
+  }
+  await restart()
+  assert.deepEqual(await request('agents/architect'), author)
+  assert.deepEqual(await request('agents/sentinel'), reviewer)
+  const same = await delegate()
+  assert.equal(same.architect.reportedModel, 'second')
+  assert.equal(same.architect.effectivePermission, 'read-only')
+  assert.equal(same.sentinel.reportedModel, 'test')
+  for (const patch of [{model:'sonnet'}, {effort:'low'}, {provider:'claude'}]) {
+    await request('agents/architect', 400, {...author, ...patch}, 'PUT')
+  }
+  const claude = await save({...reviewer, provider:'claude', model:'sonnet', effort:'medium',
+    instructions:'TEST_SONNET'})
+  await restart()
+  assert.deepEqual(await request('agents/sentinel'), claude)
+  assert.deepEqual(await request('agents/architect'), author)
+  await request('runs', 400, {agentId:'sentinel', prompt:'Review', model:'second'})
+  const mixed = await delegate()
+  assert.equal(mixed.architect.reportedModel, 'second')
+  assert.equal(mixed.sentinel.provider, 'claude')
+  assert.equal(mixed.sentinel.model, 'sonnet')
+  assert.equal(mixed.sentinel.effort, 'medium')
+  assert.equal(mixed.sentinel.reportedModel, 'sonnet-fixture-version')
+  const direct = await wait((await submit({agentId:'sentinel', prompt:'TEST_SONNET'})).id)
+  await save(reviewer)
+  await restart()
+  assert.deepEqual(await request('runs/' + direct.id), direct)
+  assert.equal(direct.reportedModel, 'sonnet-fixture-version')
 })
 
 test('mixed-provider plans, handoffs, limits and retry', async t => {
@@ -209,11 +256,12 @@ test('Ollama protocol restricts file tools to the selected project and granted p
     if (req.url==='/api/show') return res.end('{"capabilities":["tools"]}')
     let body=''
     for await(const chunk of req) body+=chunk
-    const {messages}=JSON.parse(body)
+    const {messages,model}=JSON.parse(body)
+    assert.equal(model,'test:latest')
     toolResults=messages.filter(m=>m.role==='tool').map(m=>m.content)
     const calls=['../outside','link/test.txt','x.txt'].map(path=>({function:{name:'write_file',arguments:{path,content:'hello'}}}))
     const message=toolResults.length ? {content:'Finished'} : {tool_calls:calls}
-    res.end(JSON.stringify({message,done:true,prompt_eval_count:20,eval_count:5})+'\n')
+    res.end(JSON.stringify({model,message,done:true,prompt_eval_count:20,eval_count:5})+'\n')
   })
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve))
   t.after(()=>server.close())
@@ -228,6 +276,7 @@ test('Ollama protocol restricts file tools to the selected project and granted p
   const grant=await request('approval',200,job)
   const run=await wait((await submit({...job,...grant})).id)
   assert.equal(run.output,'Finished')
+  assert.equal(run.reportedModel,'test:latest')
   assert.equal(run.inputTokens,40)
   assert.deepEqual(toolResults,['Access denied.','Access denied.','Saved.'])
   assert.equal(await readFile(join(workspace,'x.txt'),'utf8'),'hello')

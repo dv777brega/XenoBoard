@@ -7,10 +7,21 @@ using XenoBoard.Data;
 // Only operator-defined HTTP servers. No executable paths, arguments, headers or credentials.
 static class McpApi
 {
-    sealed record Server(string Name, string Url, string[] Tools);
+    public sealed record Server(string Name, string Url, string[] Tools);
     sealed record Grant(string AgentId, string[] Names, string Digest, bool Confirm);
     sealed record Catalog(Server[] Servers, string Digest, string Error);
     static readonly Catalog Config = Load();
+    public static Server[] Servers => Config.Servers;
+    public static string GrantFor(Server server) => Encode([server.Name]);
+    public static string Combine(string current, IEnumerable<string> grants)
+    {
+        var all = grants.Append(current).ToArray();
+        if (all.Any(grant => Validate("claude",grant) != null))
+            throw new InvalidDataException("The trusted MCP list changed. Review and reinstall the MCP extension.");
+        var names = all.SelectMany(Names).Distinct().ToArray();
+        if (names.Length > 8) throw new InvalidDataException("Select at most eight MCP servers.");
+        return Encode(names);
+    }
 
     static Catalog Load()
     {
@@ -63,7 +74,11 @@ static class McpApi
 
     public static void Map(WebApplication app)
     {
-        app.MapGet("/api/mcp", () => Results.Ok(Config));
+        app.MapGet("/api/mcp", (BoardStore db) => Results.Ok(new {
+            Config.Servers, Config.Digest, Config.Error,
+            extensions=db.Extensions().Where(e=>e.Enabled && e.Package.Mcp!=null)
+                .SelectMany(e=>e.Bindings.Select(b=>new {b.AgentId,e.Package.Name,valid=Validate("claude",e.Package.Mcp)==null}))
+        }));
         app.MapPost("/api/mcp/grants", (Grant input, BoardStore db, Dispatcher dispatcher) =>
         {
             if (!input.Confirm || input.Names == null || input.Digest != Config.Digest ||
@@ -77,6 +92,10 @@ static class McpApi
                 var encoded = Encode(input.Names);
                 if (Validate(agent.Provider,encoded) != null || !db.SaveAgent(agent with {Mcp=encoded}))
                     return Results.BadRequest(new {error="Invalid MCP grant."});
+                // Revoke all also clears disabled bindings so a later enable cannot restore access.
+                if (input.Names.Length==0)
+                    foreach (var item in db.Extensions().Where(e=>e.Package.Mcp!=null && e.Bindings.Any(b=>b.AgentId==agent.Id)))
+                        db.ChangeExtension(item,"unassign",item.Bindings.Where(b=>b.AgentId!=agent.Id).ToArray());
                 return Results.Ok(new {agentId=agent.Id,names=input.Names});
             }
         });

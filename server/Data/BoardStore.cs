@@ -6,7 +6,8 @@ namespace XenoBoard.Data;
 
 public sealed record Agent(string Id, string Name, string Role, string Instructions, string Color,
     string Provider = "codex", string Model = "", string Effort = "", string Avatar = "", string Skills = "",
-    string Mcp = "", string Tools = "default", string Access = "ask", int Minutes = 15, decimal? Budget = null);
+    string Mcp = "", string Tools = "default", string Access = "ask", int Minutes = 15, decimal? Budget = null,
+    string DefaultPermission = "read-only");
 public sealed record Concurrency(int Global, Dictionary<string, int> Providers);
 public sealed record Run(string Id, string AgentId, string Prompt, string Status, string Output,
     string Error, string CreatedAt, string? StartedAt, string? FinishedAt,
@@ -14,7 +15,15 @@ public sealed record Run(string Id, string AgentId, string Prompt, string Status
     string? ParentId = null,
     string Terminal = "", long? InputTokens = null, long? CachedInputTokens = null,
     long? OutputTokens = null, string? Worktree = null,
-    string Provider = "codex", string? SessionId = null, string DependsOn = "", string Events = "[]");
+    string Provider = "codex", string? SessionId = null, string DependsOn = "", string Events = "[]",
+    string PermissionWarning = "", string? DeliveredAt = null, string? ReportedModel = null)
+{
+    internal static string PermissionFor(string agentId, bool writable) => writable && agentId != "xeno" ? "workspace-write" : "read-only";
+    internal static string OutcomeFor(string agentId, string status, bool delivered) =>
+        status != "completed" ? "" : delivered ? "delivered" : agentId == "xeno" ? "delegated" : "finished";
+    public string EffectivePermission => PermissionFor(AgentId, Writable);
+    public string Outcome => OutcomeFor(AgentId, Status, DeliveredAt != null);
+}
 
 public sealed partial class BoardStore : IDisposable
 {
@@ -52,7 +61,7 @@ public sealed partial class BoardStore : IDisposable
             setup.Transaction = transaction;
             setup.CommandText = "PRAGMA user_version";
             var version = Convert.ToInt32(setup.ExecuteScalar());
-            if (version is < 0 or > 4)
+            if (version is < 0 or > 7)
                 throw new InvalidOperationException($"Unsupported XenoBoard database version {version}.");
             if (version == 0)
             {
@@ -73,6 +82,21 @@ public sealed partial class BoardStore : IDisposable
             if (version < 4)
             {
                 setup.CommandText = UpgradeToV4;
+                setup.ExecuteNonQuery();
+            }
+            if (version < 5)
+            {
+                setup.CommandText = UpgradeToV5;
+                setup.ExecuteNonQuery();
+            }
+            if (version < 6)
+            {
+                setup.CommandText = "ALTER TABLE runs ADD COLUMN reported_model TEXT; PRAGMA user_version=6;";
+                setup.ExecuteNonQuery();
+            }
+            if (version < 7)
+            {
+                setup.CommandText = UpgradeExtensions;
                 setup.ExecuteNonQuery();
             }
             setup.CommandText = """
@@ -98,21 +122,21 @@ public sealed partial class BoardStore : IDisposable
         """, ("$global", limits.Global), ("$providers", JsonSerializer.Serialize(limits.Providers)));
 
     public List<Agent> Agents() => Query("""
-        SELECT id,name,role,instructions,color,provider,model,effort,avatar,skills,mcp,tools,access,minutes,budget
+        SELECT id,name,role,instructions,color,provider,model,effort,avatar,skills,mcp,tools,access,minutes,budget,default_permission
         FROM agents WHERE archived=0 ORDER BY rowid
         """, ReadAgent);
 
     public Agent? GetAgent(string id) => Query("""
-        SELECT id,name,role,instructions,color,provider,model,effort,avatar,skills,mcp,tools,access,minutes,budget
+        SELECT id,name,role,instructions,color,provider,model,effort,avatar,skills,mcp,tools,access,minutes,budget,default_permission
         FROM agents WHERE (archived=0 OR id='xeno') AND id=$id
         """, ReadAgent, ("$id", id)).SingleOrDefault();
 
     public bool SaveAgent(Agent agent) => agent.Id != "xeno" && Execute("""
-        INSERT INTO agents(id,name,role,instructions,color,provider,model,effort,avatar,skills,mcp,tools,access,minutes,budget)
-        VALUES($id,$name,$role,$instructions,$color,$provider,$model,$effort,$avatar,$skills,$mcp,$tools,$access,$minutes,$budget)
+        INSERT INTO agents(id,name,role,instructions,color,provider,model,effort,avatar,skills,mcp,tools,access,minutes,budget,default_permission)
+        VALUES($id,$name,$role,$instructions,$color,$provider,$model,$effort,$avatar,$skills,$mcp,$tools,$access,$minutes,$budget,$permission)
         ON CONFLICT(id) DO UPDATE SET name=$name,role=$role,instructions=$instructions,color=$color,
             provider=$provider,model=$model,effort=$effort,avatar=$avatar,skills=$skills,mcp=$mcp,
-            tools=$tools,access=$access,minutes=$minutes,budget=$budget
+            tools=$tools,access=$access,minutes=$minutes,budget=$budget,default_permission=$permission
             WHERE archived=0 AND NOT EXISTS (
                 SELECT 1 FROM agents WHERE name=$name AND archived=0 AND id!=$id)
         ON CONFLICT DO NOTHING
@@ -120,7 +144,7 @@ public sealed partial class BoardStore : IDisposable
         ("$instructions", agent.Instructions), ("$color", agent.Color),
         ("$provider", agent.Provider), ("$model", agent.Model), ("$effort", agent.Effort), ("$avatar", agent.Avatar),
         ("$skills", agent.Skills), ("$mcp", agent.Mcp), ("$tools", agent.Tools), ("$access", agent.Access),
-        ("$minutes", agent.Minutes), ("$budget", agent.Budget));
+        ("$minutes", agent.Minutes), ("$budget", agent.Budget), ("$permission", agent.DefaultPermission));
 
     public bool DeleteAgent(string id) => Execute("""
         UPDATE agents SET archived=1 WHERE id=$id AND archived=0 AND NOT EXISTS (
@@ -137,15 +161,17 @@ public sealed partial class BoardStore : IDisposable
             {
                 using var command = Command("""
                     INSERT INTO runs(id,agent_id,prompt,created_at,project,model,effort,writable,isolate,parent_id,
-                        provider,session_id,depends_on)
-                    SELECT $id,id,$prompt,$created,$project,$model,$effort,$write,$isolate,$parent,$provider,$session,$depends
+                        provider,session_id,depends_on,permission_warning)
+                    SELECT $id,id,$prompt,$created,$project,$model,$effort,$write,$isolate,$parent,$provider,$session,$depends,$warning
                     FROM agents WHERE id=$agent AND (archived=0 OR id='xeno')
                         AND ($parent IS NULL OR EXISTS (
-                            SELECT 1 FROM runs WHERE id=$parent AND agent_id='xeno' AND status IN ('running','paused')))
+                            SELECT 1 FROM runs WHERE id=$parent AND agent_id='xeno' AND status IN ('running','paused')
+                                AND project=$project AND isolate=$isolate AND ($write=0 OR writable=1)))
                     """, [("$id", run.Id), ("$prompt", run.Prompt), ("$created", run.CreatedAt),
                     ("$agent", run.AgentId), ("$project", run.Project), ("$model", run.Model), ("$effort", run.Effort),
                     ("$write", run.Writable), ("$isolate", run.Isolate), ("$parent", run.ParentId),
-                    ("$provider", run.Provider), ("$session", run.SessionId), ("$depends", run.DependsOn)]);
+                    ("$provider", run.Provider), ("$session", run.SessionId), ("$depends", run.DependsOn),
+                    ("$warning", run.PermissionWarning)]);
                 command.Transaction = transaction;
                 if (command.ExecuteNonQuery() != 1)
                     throw new InvalidOperationException("Agent or coordinator unavailable.");
@@ -158,7 +184,7 @@ public sealed partial class BoardStore : IDisposable
     private const string SelectRun = """
         SELECT id,agent_id,prompt,status,output,error,created_at,started_at,finished_at,
                project,model,effort,writable,isolate,parent_id,terminal,input_tokens,cached_input_tokens,output_tokens,worktree,
-               provider,session_id,depends_on,events
+               provider,session_id,depends_on,events,permission_warning,delivered_at,reported_model
         FROM runs
         """ + " ";
 
@@ -208,27 +234,44 @@ public sealed partial class BoardStore : IDisposable
         """, ("$worktree", worktree), ("$id", id));
 
     public bool SetProgress(string id, string output, string terminal, long? inputTokens,
-        long? cachedInputTokens, long? outputTokens, string? sessionId = null, string events = "[]") => Execute("""
+        long? cachedInputTokens, long? outputTokens, string? sessionId, string events, string? reportedModel) => Execute("""
         UPDATE runs SET output=$output,terminal=$terminal,input_tokens=COALESCE($input,input_tokens),
             cached_input_tokens=COALESCE($cached,cached_input_tokens),output_tokens=COALESCE($generated,output_tokens),
-            session_id=COALESCE($session,session_id),events=$events
+            session_id=COALESCE($session,session_id),events=$events,reported_model=COALESCE($model,reported_model)
         WHERE id=$id AND status IN ('running','paused')
         """, ("$output", output), ("$terminal", terminal), ("$input", inputTokens),
-        ("$cached", cachedInputTokens), ("$generated", outputTokens), ("$session", sessionId), ("$events", events), ("$id", id));
+        ("$cached", cachedInputTokens), ("$generated", outputTokens), ("$session", sessionId), ("$events", events),
+        ("$model", reportedModel), ("$id", id));
 
-    public bool FinishRun(string id, string status, string output, string error)
+    public bool FinishRun(string id, string status, string output, string error, string? permissionWarning = null)
     {
         if (status is not ("completed" or "failed" or "cancelled"))
             throw new ArgumentException("Expected a terminal status.", nameof(status));
         return Execute("""
-            UPDATE runs SET status=$status,output=$output,error=$error,finished_at=$now
+            UPDATE runs SET status=$status,output=$output,error=$error,finished_at=$now,
+                permission_warning=COALESCE($warning,permission_warning)
             WHERE id=$id AND status IN ('running','paused')
-            """, ("$status", status), ("$output", output), ("$error", error), ("$now", Now()), ("$id", id));
+            """, ("$status", status), ("$output", output), ("$error", error), ("$warning", permissionWarning), ("$now", Now()), ("$id", id));
     }
 
     public bool CancelRun(string id) => Execute("""
         UPDATE runs SET status='cancelled',finished_at=$now WHERE id=$id AND status IN ('queued','running','paused')
         """, ("$now", Now()), ("$id", id));
+
+    const string DeliveryEligible = """
+        status='completed' AND writable=1 AND (agent_id<>'xeno' OR (
+            EXISTS (SELECT 1 FROM runs worker WHERE worker.parent_id=runs.id AND worker.writable=1)
+            AND NOT EXISTS (SELECT 1 FROM runs worker WHERE worker.parent_id=runs.id AND worker.status<>'completed')
+        ))
+        """;
+
+    public bool ConfirmDelivery(string id) => Execute($"""
+        UPDATE runs SET delivered_at=COALESCE(delivered_at,$now) WHERE id=$id AND {DeliveryEligible}
+        """, ("$now", Now()), ("$id", id));
+
+    public bool HasUnfinishedDelegates(string id) => Query("""
+        SELECT 1 FROM runs WHERE parent_id=$id AND status<>'completed' LIMIT 1
+        """, r => r.GetInt32(0), ("$id", id)).Count > 0;
 
     public bool DeleteRun(string id) => Execute("""
         DELETE FROM runs WHERE id=$id AND status NOT IN ('queued','running','paused')
@@ -240,7 +283,7 @@ public sealed partial class BoardStore : IDisposable
     private static Agent ReadAgent(SqliteDataReader r) => new(r.GetString(0), r.GetString(1), r.GetString(2),
         r.GetString(3), r.GetString(4), r.GetString(5), r.GetString(6), r.GetString(7), r.GetString(8),
         r.GetString(9), r.GetString(10), r.GetString(11), r.GetString(12), r.GetInt32(13),
-        r.IsDBNull(14) ? null : r.GetDecimal(14));
+        r.IsDBNull(14) ? null : r.GetDecimal(14), r.GetString(15));
     private static Run ReadRun(SqliteDataReader r) => new(r.GetString(0), r.GetString(1), r.GetString(2),
         r.GetString(3), r.GetString(4), r.GetString(5), r.GetString(6),
         r.IsDBNull(7) ? null : r.GetString(7), r.IsDBNull(8) ? null : r.GetString(8),
@@ -248,7 +291,8 @@ public sealed partial class BoardStore : IDisposable
         r.IsDBNull(14) ? null : r.GetString(14), r.GetString(15), r.IsDBNull(16) ? null : r.GetInt64(16),
         r.IsDBNull(17) ? null : r.GetInt64(17), r.IsDBNull(18) ? null : r.GetInt64(18),
         r.IsDBNull(19) ? null : r.GetString(19), r.GetString(20),
-        r.IsDBNull(21) ? null : r.GetString(21), r.GetString(22), r.GetString(23));
+        r.IsDBNull(21) ? null : r.GetString(21), r.GetString(22), r.GetString(23), r.GetString(24),
+        r.IsDBNull(25) ? null : r.GetString(25), r.IsDBNull(26) ? null : r.GetString(26));
 
     private SqliteCommand Command(string sql, (string Key, object? Value)[] parameters)
     {

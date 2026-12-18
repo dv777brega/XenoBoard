@@ -336,9 +336,7 @@
                 <select
                   id="planner"
                   [value]="planner"
-                  (change)="
-                    planner = $any($event.target).value; config.model = config.effort = sessionId = ''
-                  "
+                  (change)="setPlanner($any($event.target).value)"
                 >
                   @for (p of providers; track p.id) {
                     <option
@@ -358,29 +356,23 @@
               <div class="model-picker">
                 <div>
                   <label for="model">Model</label>
-                  @if (!models.length && providerId !== "codex" && providerId !== "ollama") {
-                    <input
-                      id="model"
-                      maxlength="160"
-                      placeholder="Runtime default"
-                      [value]="config.model"
-                      (input)="config.model = $any($event.target).value; config.effort = ''"
-                    />
+                  @if (providerId === 'copilot' || providerId === 'kimi') {
+                    <input id="model" maxlength="160" placeholder="Runtime default"
+                      [value]="runtimeSettings.model" (input)="setModel($any($event.target).value)" />
                   } @else {
                     <select
                       id="model"
-                      [value]="config.model"
-                      (change)="config.model = $any($event.target).value; config.effort = ''"
+                      [value]="runtimeSettings.model"
+                      (change)="setModel($any($event.target).value)"
                     >
-                      <option value="">
-                        {{
-                          selected?.model
-                            ? "Profile · " + selected.model
-                            : labelFor(providerId) + " default"
-                        }}
+                      <option value="" [selected]="!runtimeSettings.model">
+                        {{ selected?.model ? "Profile default" : labelFor(providerId) + " default" }}
                       </option>
+                      @if (runtimeSettings.model && !modelListed) {
+                        <option disabled selected>Model unavailable</option>
+                      }
                       @for (model of models; track model.id) {
-                        <option [value]="model.id" [selected]="model.id === config.model">
+                        <option [value]="model.id" [selected]="model.id === runtimeSettings.model">
                           {{ model.id }}
                         </option>
                       }
@@ -392,16 +384,21 @@
                   ><select
                     id="effort"
                     [disabled]="!efforts.length"
-                    [value]="config.effort"
-                    (change)="config.effort = $any($event.target).value"
+                    [value]="runtimeSettings.effort"
+                    (change)="setEffort($any($event.target).value)"
                   >
-                    <option value="">Default</option>
+                    <option value="" [selected]="!runtimeSettings.effort">Default</option>
                     @for (e of efforts; track e) {
-                      <option [value]="e" [selected]="e === config.effort">{{ e }}</option>
+                      <option [value]="e" [selected]="e === runtimeSettings.effort">{{ e }}</option>
                     }
                   </select>
                 </div>
               </div>
+              @if (selected && selected !== coordinator) {
+                <button class="tip" (click)="editRuntime(selected, runtimeSettings)">
+                  Edit {{ selected.name }} defaults
+                </button>
+              }
               @if (continuing) {
                 <small class="tip"
                   >Review this excerpt before sending. A new run will start with the text below.</small
@@ -446,17 +443,25 @@
                 </details>
               }
               <div class="permission" role="group" aria-label="Permissions">
-                <button [attr.aria-pressed]="!config.writable" (click)="config.writable = false">
+                <button [attr.aria-pressed]="!wantsWrite || !!writeRestriction" (click)="permissionChoice = false">
                   <x-icon name="LockKeyhole" />Read-only
                 </button>
                 <button
-                  [disabled]="!canWrite"
-                  [attr.aria-pressed]="config.writable"
-                  (click)="config.writable = true"
+                  [disabled]="!!writeRestriction"
+                  [attr.aria-pressed]="wantsWrite && !writeRestriction"
+                  (click)="permissionChoice = true"
                 >
                   <x-icon name="FileCode2" />Workspace-write
                 </button>
               </div>
+              @if (writeRestriction && selected && loaded) {
+                <p class="warn" role="status">
+                  Workspace-write unavailable. {{ writeRestriction }}
+                  @if (wantsWrite) { Select Read-only to run with that scope. }
+                </p>
+              } @else if (!wantsWrite) {
+                <small class="tip">Read-only runs can inspect the project. Editing files requires Workspace-write.</small>
+              }
               <label class="isolate"
                 ><input
                   type="checkbox"
@@ -475,7 +480,7 @@
               }
               <button
                 class="primary dispatch"
-                [disabled]="busy || !project || !selected || !available || offline || !prompt.trim()"
+                [disabled]="busy || !project || !selected || !available || offline || !prompt.trim() || (wantsWrite && !!writeRestriction)"
                 (click)="dispatch()"
               >
                 <x-icon name="Play" />{{ busy ? "Sending…" : "Run task" }} <kbd>Ctrl ↵</kbd>
@@ -485,6 +490,8 @@
         }
         @if (["Tasks", "Messages", "Memory", "Review"].includes(tab)) {
           <x-hub [app]="this" />
+        } @else if (tab === "Extensions") {
+          <x-extensions [app]="this" />
         } @else if (tab === "MCP") {
           <x-mcp [app]="this" />
         } @else if (tab === "Providers") {
@@ -579,7 +586,7 @@
                 <button class="fleet-job" (click)="show('Run details', task.id)">
                   <x-provider [id]="task.provider" /><strong
                     >{{ agent(task.agentId)?.name }} · {{ task.prompt }}</strong
-                  ><small [class]="task.status">{{ task.status }}</small>
+                  ><small [class]="task.status">{{ task.status }} · {{ runPermission(task) }}</small>
                 </button>
               }
             </section>
@@ -657,7 +664,9 @@
                     {{ agent(r.agentId)?.name || "Deleted agent" }}
                     <x-provider [id]="r.provider" />
                   </div>
-                  <div class="{{ r.status }}">{{ r.status }}</div>
+                  <div class="{{ r.status }}">{{ r.status }} · {{ runPermission(r) }}
+                    @if (outcomeLabel(r.outcome); as outcome) { <small> · {{ outcome }}</small> }
+                  </div>
                   <div>{{ duration(r) }}</div>
                   <div>{{ r.createdAt | date: "MMM d, HH:mm" }}</div>
                   <x-icon name="ChevronRight" />
@@ -734,17 +743,18 @@
       }
     </dl>
   } @else if (dialog === "Approve workspace write" && pending) {
-    <p class="queued">
-      Allow {{ agent(pending.agentId)?.name }} to modify the workspace using the tools permitted for this
-      task?
-    </p>
+    @if (pending.agentId === "xeno") {
+      <p class="queued">Allow XENO to delegate workspace writes to eligible profiles for this task?</p>
+    } @else {
+      <p class="queued">Allow {{ agent(pending.agentId)?.name }} to modify this workspace using the profile’s allowed tools?</p>
+    }
     <pre>{{ pending.project }}</pre>
     <x-provider [id]="pending.provider" />
     @if (pending.agentId === "xeno") {
       <p>
-        XENO plans in read-only mode. This approval also authorizes up to four delegated tasks with write
-        access.
+        XENO plans in read-only mode. This approval covers up to four delegated tasks with write access.
       </p>
+      <p>Eligible for workspace-write: {{ writableDelegateNames }}</p>
     }
     @if (pending.isolate) {
       <p>
@@ -764,7 +774,7 @@
     }
     <details>
       <summary>Review agent instructions</summary>
-      @for (a of pending.agentId === "xeno" ? agents : [agent(pending.agentId)]; track a?.id) {
+      @for (a of pending.agentId === "xeno" ? approvedDelegates : [agent(pending.agentId)]; track a?.id) {
         @if (a) {
           <label>{{ a.name }} · {{ a.role }} · {{ labelFor(a.provider) }}</label>
           <pre>{{ a.instructions }}</pre>
@@ -782,7 +792,14 @@
       </button>
     </div>
   } @else if (dialog === "New agent" || dialog === "Edit agent") {
-    <x-profile [draft]="draft" [busy]="busy" [providers]="providers" (saveProfile)="create()" />
+    <x-profile [draft]="draft" [busy]="busy" [providers]="providers" [page]="editingRuntime ? 1 : 0" (saveProfile)="create()" />
+  } @else if (dialog === "Confirm read-only run" && pending) {
+    <p class="warn">This prompt appears to ask for implementation. Read-only access allows inspection and suggestions. File edits require Workspace-write.</p>
+    <pre>{{ pending.project }}</pre>
+    <div class="row">
+      <button (click)="close()" [disabled]="busy">Back to task</button>
+      <button class="primary" (click)="send('runs', pending)" [disabled]="busy">Run read-only</button>
+    </div>
   } @else if (dialog === "Execution limits") {
     @if (editedLimits; as l) {
       <form (submit)="$event.preventDefault(); action('limits', l, 'PUT')">
@@ -933,13 +950,15 @@
         ><x-icon name="FolderOpen" />{{ r.worktree || r.project || "Default project" }}</small
       >
       <div class="chips">
-        <x-provider [id]="r.provider" /><small>{{ r.model || "Default model" }}</small
+        <x-provider [id]="r.provider" /><small>{{ runModel(r) }}</small
         ><small>{{ r.effort || "Default" }} effort</small
-        ><small>{{ r.writable ? "Workspace-write" : "Read-only" }}</small>
+        ><small>{{ runPermission(r) }}</small>
+        @if (outcomeLabel(r.outcome); as outcome) { <small>{{ outcome }}</small> }
         @if (r.isolate) {
           <small>Git worktree</small>
         }
       </div>
+      @if (r.permissionWarning) { <p class="warn" role="status">{{ r.permissionWarning }}</p> }
       @if (r.parentId && hasRun(r.parentId)) {
         <button class="lit" (click)="show('Run details', r.parentId)">
           <x-icon name="ArrowUp" />XENO parent run
@@ -965,7 +984,8 @@
         @for (child of delegated; track child.id) {
           <button class="child-run" (click)="show('Run details', child.id)">
             <x-icon name="CornerDownRight" />{{ agent(child.agentId)?.name || "Deleted agent" }}
-            <strong>{{ child.prompt }}</strong><small [class]="child.status">{{ child.status }}</small
+            <strong>{{ child.prompt }}</strong><small [class]="child.status">{{ child.status }} · {{ runPermission(child) }}
+              @if (outcomeLabel(child.outcome); as outcome) { · {{ outcome }} }</small
             ><x-icon name="ChevronRight" />
           </button>
         }
@@ -999,6 +1019,11 @@
       </div>
       @if (r.status === "completed") {
         <div class="actions collaboration">
+          @if (canConfirmDelivery(r)) {
+            <button class="secondary" [disabled]="busy" (click)="show('Confirm delivery', r.id)">
+              <x-icon name="CircleCheck" />Confirm delivery
+            </button>
+          }
           @if (r.project) {
             <button class="secondary" (click)="handoff(r)">
               <x-icon name="MessagesSquare" />Send handoff
@@ -1064,6 +1089,12 @@
     } @else {
       <p>Run unavailable.</p>
     }
+  } @else if (dialog === "Confirm delivery" && detail; as r) {
+    <p>Mark this run as delivered after verifying that the requested project work is complete.</p>
+    <div class="row">
+      <button (click)="show('Run details', r.id)" [disabled]="busy">Back to run</button>
+      <button class="primary" (click)="send('runs/' + r.id + '/delivery', { confirm: true })" [disabled]="busy">Mark delivered</button>
+    </div>
   }
   @if (note) {
     <p class="lit" role="status">{{ note }}</p>

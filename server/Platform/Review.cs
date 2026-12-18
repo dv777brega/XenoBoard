@@ -39,6 +39,7 @@ static class Review
                     return Results.Conflict(new { error = preview.Conflict ? preview.Reason : "Patch changed. Review it again." });
                 if (await Git(run.Project, null, preview.Diff, token, "apply", "--whitespace=nowarn", "-") == null)
                     return Results.Conflict(new { error = "Could not apply this patch cleanly." });
+                db.ConfirmDelivery(run.Id);
                 db.PostMessage(run.Project,"user",run.AgentId,"review",
                     "Approved and applied worktree patch " + input.Digest[..12] + " to the checkout.",run.Id);
                 return Results.Ok(new { applied = true });

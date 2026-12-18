@@ -95,17 +95,18 @@
     <div class="model-picker">
       <div>
         <label for="profile-model">Model</label>
-        @if(!models.length&&draft.provider!=='codex'&&draft.provider!=='ollama'){
-          <input id="profile-model" maxlength="160" placeholder="Runtime default" [value]="draft.model" (input)="draft.model=$any($event.target).value;draft.effort=''">
-        }@else{
+        @if (draft.provider === 'copilot' || draft.provider === 'kimi') {
+          <input id="profile-model" maxlength="160" placeholder="Runtime default"
+            [value]="draft.model" (input)="draft.model = $any($event.target).value; draft.effort = ''" />
+        } @else {
         <select
           id="profile-model"
           [value]="draft.model"
           (change)="draft.model = $any($event.target).value; draft.effort = ''"
         >
-          <option value="">Provider default</option>
+          <option value="" [selected]="!draft.model">Provider default</option>
           @if (draft.model && !modelListed) {
-            <option [value]="draft.model" selected>{{ draft.model }} · Unavailable</option>
+            <option disabled selected>Saved model unavailable</option>
           }
           @for (m of models; track m.id) {
             <option [value]="m.id" [selected]="draft.model === m.id">{{ m.id }}</option>
@@ -121,7 +122,7 @@
           [disabled]="!efforts.length"
           (change)="draft.effort = $any($event.target).value"
         >
-          <option value="">Default</option>
+          <option value="" [selected]="!draft.effort">Default</option>
           @for (e of efforts; track e) {
             <option [value]="e" [selected]="draft.effort === e">{{ e }}</option>
           }
@@ -157,6 +158,23 @@
       <option value="ask">Require approval for writes</option>
       <option value="read-only">Read-only</option>
     </select>
+    <label for="profile-default-permission">Default task permissions</label>
+    <select
+      id="profile-default-permission"
+      [value]="draft.defaultPermission"
+      (change)="draft.defaultPermission = $any($event.target).value"
+    >
+      <option value="read-only">Read-only</option>
+      <option value="workspace-write" [disabled]="!!writeRestriction">Workspace-write</option>
+    </select>
+    @if (writeRestriction) {
+      <p class="warn" role="status">
+        Workspace-write unavailable. {{ writeRestriction }}
+        @if (invalidDefault) { Choose Read-only before saving. }
+      </p>
+    } @else {
+      <small>This preselects a mode for new tasks. Each write run still requires approval.</small>
+    }
     <label for="tools">Tool permissions</label>
     <select
       id="tools"
@@ -208,6 +226,7 @@
       class="primary"
       [disabled]="
         busy ||
+        invalidDefault ||
         !draft.name.trim() ||
         !draft.role.trim() ||
         !draft.instructions.trim() ||

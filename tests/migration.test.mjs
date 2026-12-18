@@ -35,12 +35,16 @@ test('Phase 2 migration preserves active and archived profiles, run history and 
   assert.equal(saved.name, 'Test Ω')
   assert.equal(saved.instructions, 'A saved role')
   assert.equal(saved.provider, 'codex')
+  assert.equal(saved.defaultPermission, 'read-only')
   assert.deepEqual(runs.map(r => r.id), ['suspended', 'task', 'plan'])
   assert.equal(runs[0].status, 'failed')
   const task = runs[1]
   for (const [key, value] of Object.entries({agentId: 'architect', parentId: 'plan', provider: 'codex',
     output: 'done', terminal: 'tested', inputTokens: 123, cachedInputTokens: 11, outputTokens: 22,
-    project: '/example', model: 'test', effort: 'low', writable: true})) assert.equal(task[key], value, key)
+    project: '/example', model: 'test', effort: 'low', writable: true,
+    effectivePermission: 'workspace-write', outcome: 'finished'})) assert.equal(task[key], value, key)
+  assert.equal(runs[2].effectivePermission, 'read-only')
+  assert.equal(runs[2].outcome, 'delegated')
   await restart()
   assert.deepEqual((await read()).runs, runs)
   const db = new DatabaseSync(filename(data), {readOnly: true})

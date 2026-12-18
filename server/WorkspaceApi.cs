@@ -39,7 +39,7 @@ static class WorkspaceApi
                     "backlog" => true,
                     "awaiting approval" => card.Writable,
                     "reviewing" => finished,
-                    "completed" => finished && card.Status == "reviewing",
+                    "completed" => finished && card.Status == "reviewing" && !db.HasUnfinishedDelegates(card.RunId),
                     "cancelled" => card.Status is "backlog" or "awaiting approval" or "reviewing",
                     _ => false
                 };

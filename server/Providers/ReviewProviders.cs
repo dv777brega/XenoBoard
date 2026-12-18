@@ -26,6 +26,12 @@ abstract class ReviewProvider(string id, string name, string docs, string instal
         try
         {
             var args = Arguments(rules.FullName);
+            foreach (var plugin in session.PluginDirectories)
+            {
+                var name = Path.GetFileName(plugin);
+                Directory.Move(plugin,Path.Combine(rules.FullName,name));
+                args.AddRange(["--plugin-dir","/tmp/rules/"+name]);
+            }
             if (run.Model.Length > 0) args.AddRange(["--model", run.Model]);
             var input = plan?.Request(run.Prompt) ??
                 $"You are {agent.Name}, {agent.Role}.\n{agent.Instructions}\nInspect files in /tmp/project read-only.\nTask:\n{run.Prompt}";

@@ -9,7 +9,7 @@ static class Platform
     static readonly string Home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
     static readonly string Workspace = Path.GetFullPath(Environment.GetEnvironmentVariable("XENO_WORKSPACE") ?? Directory.GetCurrentDirectory());
     internal static string DefaultProject => Workspace;
-    static readonly Dictionary<string, (NewRun Request, DateTime Expiration, string Profiles)> Approvals = new();
+    static readonly Dictionary<string, (NewRun Request, DateTime Expiration, string Profiles, string[] WriteScope)> Approvals = new();
     static readonly Lock SampleLock = new();
     static (long Total, long Idle) previous;
     static double? lastCpu;
@@ -41,43 +41,78 @@ static class Platform
                 return Invalid("Cannot read this directory.");
             }
         });
-        app.MapPost("/api/approval", (NewRun input, BoardStore db) =>
+        app.MapPost("/api/approval", async (NewRun input, BoardStore db, ProviderRegistry providers,
+            Dispatcher dispatcher, CancellationToken token) =>
         {
             if (!input.Writable || string.IsNullOrWhiteSpace(input.Prompt) || input.Prompt.Length > 8000
-                || string.IsNullOrWhiteSpace(input.AgentId)) return Invalid("Specify a writable task and agent.");
+                || string.IsNullOrWhiteSpace(input.AgentId) || input.Provider == null)
+                return Invalid("Specify a writable task and agent.");
             var (request, error) = Normalize(input);
             if (error != null) return Invalid(error);
-            var approval = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
-            lock (Approvals)
+            if (db.GetAgent(input.AgentId) is not Agent agent) return Invalid("Choose an existing agent.");
+            var provider = input.Provider.Length == 0 ? agent.Provider : input.Provider;
+            if (!providers.Has(provider) || agent.Id != "xeno" && agent.Provider != provider)
+                return Invalid("Use the profile's configured provider.");
+            var roster = agent.Id == "xeno" ? db.Agents() : [];
+            var rosterCheck = providers.InspectRoster(roster, token);
+            var info = await providers.Info(provider, token);
+            var runtimes = await rosterCheck;
+            var writeScope = roster.Where(a => ProviderRegistry.WriteIssue(runtimes[a.Provider], a) == null).Select(a => a.Id).ToArray();
+            if (agent.Id == "xeno")
             {
-                foreach (var key in Approvals.Where(kv => kv.Value.Expiration <= DateTime.UtcNow).Select(kv => kv.Key).ToArray())
-                    Approvals.Remove(key);
-                if (Approvals.Count >= 128) return Invalid("Too many pending approvals. Wait two minutes.");
-                Approvals.Add(approval, (request, DateTime.UtcNow.AddMinutes(2), Snapshot(request, db)));
+                if (!info.Available || !info.Capabilities.Contains("coordinator"))
+                    return Invalid($"Workspace-write delegation is unavailable through {info.Name}. {info.Message}");
+                if (writeScope.Length == 0)
+                    return Invalid("Workspace-write is unavailable because no available delegated profile can write to the workspace.");
+                if (input.WriteAgentIds is string[] selected)
+                {
+                    if (selected.Length == 0 || selected.Distinct().Count() != selected.Length || selected.Any(id => !writeScope.Contains(id)))
+                        return Invalid("Workspace-write is unavailable for one or more selected delegates. Review the roster and confirm again.");
+                    writeScope = selected;
+                }
             }
-            return Results.Ok(new { approval });
+            else if (ProviderRegistry.WriteIssue(info, agent) is string issue) return Invalid(issue);
+
+            var approval = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
+            lock (dispatcher.Gate)
+            {
+                if (db.GetAgent(input.AgentId) != agent || agent.Id == "xeno" && !roster.SequenceEqual(db.Agents()))
+                    return Invalid("The profile or delegation roster changed. Review permissions and retry.");
+                lock (Approvals)
+                {
+                    foreach (var key in Approvals.Where(kv => kv.Value.Expiration <= DateTime.UtcNow).Select(kv => kv.Key).ToArray())
+                        Approvals.Remove(key);
+                    if (Approvals.Count >= 128) return Invalid("Too many pending approvals. Wait two minutes.");
+                    Approvals.Add(approval, (request, DateTime.UtcNow.AddMinutes(2), Snapshot(request, db), writeScope));
+                }
+            }
+            return Results.Ok(new { approval, writeScope });
         });
     }
 
     static string Snapshot(NewRun request, BoardStore db) => Convert.ToHexString(SHA256.HashData(
-        JsonSerializer.SerializeToUtf8Bytes(db.Agents().Where(a => request.AgentId == "xeno" || a.Id == request.AgentId))));
+        JsonSerializer.SerializeToUtf8Bytes(new {
+            agents = db.Agents().Where(a => request.AgentId == "xeno" || a.Id == request.AgentId),
+            extensions = db.ExtensionState(request.Project, request.AgentId)
+        })));
 
     static IResult Invalid(string error) => Results.BadRequest(new { error });
 
-    public static (NewRun, string?) Validate(NewRun input, BoardStore db)
+    public static (string[] WriteScope, string? Error) CheckApproval(NewRun input, BoardStore db)
     {
+        if (!input.Writable) return ([], null);
         var (request, error) = Normalize(input);
-        if (error != null || !request.Writable) return (request, error);
+        if (error != null) return ([], error);
         lock (Approvals)
         {
             if (!Approvals.Remove(input.Approval ?? "", out var grant) || grant.Expiration <= DateTime.UtcNow
                 || grant.Request != request || grant.Profiles != Snapshot(request, db))
-                return (request, "Confirm workspace write access for this specific run.");
+                return ([], "Confirm workspace write access for this specific run.");
+            return (grant.WriteScope, null);
         }
-        return (request, null);
     }
 
-    static (NewRun, string?) Normalize(NewRun input)
+    public static (NewRun, string?) Normalize(NewRun input)
     {
         var path = Canonical(string.IsNullOrEmpty(input.Project) ? Workspace : input.Project);
         if (path == null) return (input, "Choose an existing absolute project directory.");
@@ -87,7 +122,7 @@ static class Platform
             return (input, "Isolation requires a Git project root with a commit.");
         var model = input.Model ?? "";
         var effort = input.Effort ?? "";
-        return (input with { Project = path, Approval = "", Model = model, Effort = effort }, null);
+        return (input with { Project = path, Approval = "", Model = model, Effort = effort, WriteAgentIds = null }, null);
     }
 
     [DllImport("libc", SetLastError = true)]

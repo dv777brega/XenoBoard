@@ -2,11 +2,11 @@ import { ChangeDetectionStrategy } from '@angular/core';
 import {Component,Input,inject,ChangeDetectorRef,ViewChild,ElementRef} from '@angular/core';
 import {DatePipe} from '@angular/common';
 import type {App} from './main';
-import {Agent,coordinator} from './models';
+import {Agent,coordinator, outcomeLabel, Permission, permissionLabel, workspaceWriteDefault} from './models';
 import {SymbolIcon} from './icons';
 import {ReviewPage} from './review-page';
 
-export type Card={id:string;title:string;prompt:string;agentId:string;priority:string;dependencies:string;status:string;runId:string;writable:boolean;isolate:boolean;updatedAt:string};
+export type Card={id:string;title:string;prompt:string;agentId:string;priority:string;dependencies:string;status:string;runId:string;writable:boolean;isolate:boolean;updatedAt:string;effectivePermission?:Permission;outcome?:string;permissionWarning?:string};
 type Entry={id:string;category:string;title:string;text:string;runId:string;source:string;updatedAt:string};
 export type Note={id:string;from:string;to:string;kind:string;text:string;runId:string;createdAt:string};
 type Limits={depth:number;executions:number;messages:number};
@@ -21,6 +21,7 @@ export class Hub{
  cd=inject(ChangeDetectorRef);
  store=empty();project='';rev=-1;seq=0;busy=false;error='';modal='';query='';filter='';view='Board';drag='';remove=false;
  draft=card();memo=entry();guards=empty().limits;
+ permissionChoice:boolean|null=null;
  kind='question';to='';text='';link='';
  priorities=['urgent','high','normal','low'];
  categories=['Architecture','Coding standards','Technical decision','Known bug','Completed task','File reference','User instructions','Agent summary'];
@@ -33,6 +34,16 @@ export class Hub{
  {name:'Done',color:'#5de6d1',states:['completed','cancelled','failed']}];
  get agents(){return [coordinator,...this.app.agents]}
  get runs(){return this.app.data.runs.filter(r=>r.project===this.project)}
+ get wantsWrite(){return this.permissionChoice ?? workspaceWriteDefault(this.app.agent(this.draft.agentId))}
+ get writeRestriction(){
+  const agent=this.app.agent(this.draft.agentId);
+  return this.draft.agentId?this.app.permissionRestriction(agent):'';
+ }
+ outcomeLabel=outcomeLabel;
+ effectivePermission(t:Card){
+  const run=this.run(t.runId);
+  return run?this.app.runPermission(run):t.effectivePermission?permissionLabel(t.effectivePermission):'';
+ }
  agentName(id:string){return id==='user'?'You':id?this.app.agent(id)?.name||'Archived agent':'Unassigned'}
  match(...parts:string[]){return parts.join(' ').toLowerCase().includes(this.query.trim().toLowerCase())}
  get cards(){return this.store.tasks.filter(t=>(!this.filter||this.app.agent(t.agentId)?.provider===this.filter)&&this.match(t.title,t.prompt,this.agentName(t.agentId),t.priority,t.status)).sort((a,b)=>this.priorities.indexOf(a.priority)-this.priorities.indexOf(b.priority))}
@@ -77,7 +88,11 @@ export class Hub{
  }
  show(mode:string){this.error='';this.modal=mode;this.remove=false;this.editor.nativeElement.showModal()}
  close(){this.editor?.nativeElement.close();this.modal='';this.error=''}
- edit(t?:Card){this.draft=t?{...t}:card();this.show('task')}
+ edit(t?:Card,agentId=''){
+  this.draft=t?{...t}:{...card(),agentId};
+  this.permissionChoice=t?t.writable:null;
+  this.show('task')
+ }
  remember(e?:Entry){this.memo=e?{...e}:entry();this.show('entry')}
  limit(){this.guards={...this.store.limits};this.show('limits')}
  toggle(id:string){
@@ -87,7 +102,9 @@ export class Hub{
  }
  async save(){
    let ok=false;
-   if(this.modal==='task')ok=await this.saveCard(this.draft);
+   if(this.modal==='task'&&(!this.wantsWrite||!this.writeRestriction)){
+    ok=await this.saveCard({...this.draft,writable:this.wantsWrite});
+   }
    if(this.modal==='entry')ok=await this.act('memory'+(this.memo.id?'/'+this.memo.id:''),{...this.memo,project:this.project},this.memo.id?'PUT':'POST');
    if(this.modal==='limits')ok=await this.act('hub/limits',{project:this.project,...this.guards},'PUT');
    if(ok)this.close();this.cd.markForCheck()
@@ -99,11 +116,16 @@ export class Hub{
  async cancelDraft(){if(await this.cancel(this.draft))this.close();this.cd.markForCheck()}
  drop(a:Agent){
    const t=this.store.tasks.find(t=>t.id===this.drag);this.drag='';
-   if(t&&!this.active(t)&&a.id!==t.agentId)void this.saveCard({...t,agentId:a.id})
+   if(!t||this.active(t)||a.id===t.agentId)return;
+   const restriction=this.app.permissionRestriction(a);
+   if(t.writable&&restriction){this.error='Workspace-write unavailable. '+restriction;return}
+   void this.saveCard({...t,agentId:a.id})
  }
  async launch(t:Card){
    const a=this.app.agent(t.agentId);
    if(!a||this.blocked(t)||this.busy)return;
+   const restriction=this.app.permissionRestriction(a);
+   if(t.writable&&restriction){this.error='Workspace-write unavailable. '+restriction;return}
    if(t.writable&&t.status!=='awaiting approval'&&!await this.stage(t,'awaiting approval'))return;
    this.app.approveRun({taskId:t.id,agentId:a.id,project:this.project,prompt:t.prompt,
     model:a.model,effort:a.effort,provider:a.id==='xeno'?this.app.planner:a.provider,

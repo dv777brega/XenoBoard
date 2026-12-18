@@ -82,7 +82,8 @@
             <strong>{{ s.prompt }}</strong>
             <small
               ><x-provider [id]="s.provider" [compact]="true" />{{ s.status }} ·
-              {{ app.duration(s) }}</small
+              {{ app.runPermission(s) }} · {{ app.duration(s) }}
+              @if (app.outcomeLabel(s.outcome); as outcome) { · {{ outcome }} }</small
             >
           </button>
         } @empty {
@@ -108,6 +109,8 @@
             }}</strong></span
           >
           <small [class]="r.status"><i></i>{{ r.status }}</small>
+          <small>{{ app.runPermission(r) }}</small>
+          @if (app.outcomeLabel(r.outcome); as outcome) { <small>{{ outcome }}</small> }
           <button
             class="small"
             title="Run details"
@@ -250,6 +253,9 @@
           </div>
         </div>
       }
+      @if (run?.permissionWarning; as warning) {
+        <p class="warn" role="status">{{ warning }}</p>
+      }
       @if (message || (app.error && !app.dialog)) {
         <p class="warn">{{ message || app.error }}</p>
       }
@@ -262,38 +268,49 @@
                   <select
                     aria-label="Coordinator provider"
                     [value]="app.planner"
-                    (change)="app.planner = $any($event.target).value; model = ''; effort = ''"
+                    (change)="app.setPlanner($any($event.target).value)"
                   >
                     @for (p of app.providers; track p.id) {
                       @if (supports(p, "coordinator")) {
-                        <option [value]="p.id">{{ p.name }}</option>
+                        <option [value]="p.id" [selected]="p.id === app.planner">{{ p.name }}</option>
                       }
                     }
                   </select>
                 } @else {
                   <x-provider [id]="agent.provider" />
                 }
+                @if (providerId === 'copilot' || providerId === 'kimi') {
+                  <input aria-label="Session model" maxlength="160" placeholder="Runtime default"
+                    [value]="runtimeSettings.model" (input)="setModel($any($event.target).value)" />
+                } @else {
                 <select
                   aria-label="Session model"
-                  [value]="model"
-                  (change)="model = $any($event.target).value; effort = ''"
+                  [value]="runtimeSettings.model"
+                  (change)="setModel($any($event.target).value)"
                 >
-                  <option value="">Default model</option>
+                  <option value="" [selected]="!runtimeSettings.model">Profile default</option>
+                  @if (runtimeSettings.model && !modelListed) {
+                    <option disabled selected>Model unavailable</option>
+                  }
                   @for (m of runtime?.models; track m.id) {
-                    <option [value]="m.id">{{ m.id }}</option>
+                    <option [value]="m.id" [selected]="m.id === runtimeSettings.model">{{ m.id }}</option>
                   }
                 </select>
+                }
                 @if (efforts.length) {
                   <select
                     aria-label="Session reasoning"
-                    [value]="effort"
-                    (change)="effort = $any($event.target).value"
+                    [value]="runtimeSettings.effort"
+                    (change)="setEffort($any($event.target).value)"
                   >
-                    <option value="">Default effort</option>
+                    <option value="" [selected]="!runtimeSettings.effort">Default effort</option>
                     @for (e of efforts; track e) {
-                      <option [value]="e">{{ e }}</option>
+                      <option [value]="e" [selected]="e === runtimeSettings.effort">{{ e }}</option>
                     }
                   </select>
+                }
+                @if (agent !== coordinator) {
+                  <button class="lit" (click)="app.editRuntime(agent, runtimeSettings)">Edit defaults</button>
                 }
               } @else {
                 <small>{{
@@ -304,8 +321,8 @@
             <textarea
               aria-label="Session input"
               [placeholder]="run ? 'Write a follow-up…' : 'Describe your task…'"
-              [value]="prompt"
-              (input)="prompt = $any($event.target).value; message = ''"
+              [value]="draft.prompt"
+              (input)="draft.prompt = $any($event.target).value; message = ''"
               maxlength="8000"
               (keydown.control.enter)="submit()"
               (keydown.meta.enter)="submit()"
@@ -314,17 +331,17 @@
               <label class="check"
                 ><input
                   type="checkbox"
-                  [disabled]="!writable"
-                  [checked]="writable && write"
-                  (change)="write = $any($event.target).checked"
+                  [disabled]="!!writeRestriction && !wantsWrite"
+                  [checked]="wantsWrite"
+                  (change)="draft.permission = $any($event.target).checked"
                 />Workspace-write</label
               >
               @if (!native) {
                 <label class="check"
                   ><input
                     type="checkbox"
-                    [checked]="isolate"
-                    (change)="isolate = $any($event.target).checked"
+                    [checked]="draft.isolate"
+                    (change)="draft.isolate = $any($event.target).checked"
                   />Git worktree</label
                 >
               }
@@ -334,13 +351,21 @@
                 <button
                   class="primary"
                   title="Send (Ctrl+Enter)"
-                  [disabled]="app.busy || !prompt.trim() || !working || app.offline"
+                  [disabled]="app.busy || !draft.prompt.trim() || !working || app.offline || (wantsWrite && !!writeRestriction)"
                   (click)="submit()"
                 >
                   <x-icon name="Send" />Send
                 </button>
               }
             </div>
+            @if (writeRestriction && app.loaded) {
+              <p class="warn" role="status">
+                Workspace-write unavailable. {{ writeRestriction }}
+                @if (wantsWrite) { Clear Workspace-write to run with read-only access. }
+              </p>
+            } @else if (!wantsWrite) {
+              <small>Read-only runs can inspect the project. Editing files requires Workspace-write.</small>
+            }
           </div>
         } @else {
           <p>This profile is archived or has changed providers.</p>
@@ -401,9 +426,9 @@
           <label>Runtime</label>
           <x-provider [id]="r.provider" />
           <div class="metrics">
-            <small>Model</small><b>{{ r.model || "Provider default" }}</b> <small>Effort</small
+            <small>Model</small><b>{{ app.runModel(r) }}</b> <small>Effort</small
             ><b>{{ r.effort || "Default" }}</b> <small>Permissions</small
-            ><b>{{ r.writable ? "Workspace-write" : "Read-only" }}</b> <small>Duration</small
+            ><b>{{ app.runPermission(r) }}</b> <small>Duration</small
             ><b>{{ app.duration(r) }}</b> <small>Started</small
             ><b>{{ (r.startedAt | date: "MMM d, HH:mm") || "—" }}</b>
           </div>

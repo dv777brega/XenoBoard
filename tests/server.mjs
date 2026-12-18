@@ -33,7 +33,10 @@ export async function startServer(t, { missingCLI = false, claude = false, ollam
   git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'baseline')
   await mkdir(join(root, '.codex'))
   await writeFile(join(root, '.codex', 'models_cache.json'), JSON.stringify({
-    models: [{slug: 'test', visibility: 'list', supported_reasoning_levels: [{effort: 'low'}]}]
+    models: [
+      {slug: 'test', visibility: 'list', supported_reasoning_levels: [{effort: 'low'}]},
+      {slug: 'second', visibility: 'list', supported_reasoning_levels: [{effort: 'high'}]}
+    ]
   }))
   const fixture = join(root, 'codex.mjs')
   await copyFile(new URL('./codex-fixture.mjs', import.meta.url), fixture)

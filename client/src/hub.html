@@ -26,7 +26,7 @@
  <div class="dropbar" [class.target]="drag">
   <small><x-icon name="CornerDownRight"/>Drop a task to assign</small>
   @for(a of agents;track a.id){
-   <button [style.--accent]="a.color" (dragover)="$event.preventDefault()" (drop)="drop(a)" (click)="edit();draft.agentId=a.id" [title]="'New task for '+a.name"><i></i>{{a.name}}</button>
+   <button [style.--accent]="a.color" (dragover)="$event.preventDefault()" (drop)="drop(a)" (click)="edit(undefined,a.id)" [title]="'New task for '+a.name"><i></i>{{a.name}}</button>
   }
  </div>
  @if(view==='Graph'){
@@ -38,6 +38,7 @@
       <button (click)="edit(t)" [attr.data-state]="t.status">
        @for(parent of parents(t);track parent.id){<span class="link"><x-icon name="CornerDownRight"/>{{parent.title}}</span>}
        <strong>{{t.title}}</strong><small>{{agentName(t.agentId)}} · {{t.status}}</small>
+       @if(effectivePermission(t);as permission){<small>{{permission}} @if(outcomeLabel(t.outcome);as outcome){ · {{outcome}}}</small>}
       </button>
      }
     </div>
@@ -55,6 +56,8 @@
       <div class="statusline"><strong [attr.data-priority]="t.priority">{{t.priority}}</strong><small [attr.data-state]="t.status">{{t.status}}</small></div>
       <button class="title" (click)="edit(t)">{{t.title}}</button>
       <div class="assignee" [style.--accent]="app.agent(t.agentId)?.color||'#8894a9'"><i></i>{{agentName(t.agentId)}} <small>{{app.agent(t.agentId)?.provider}}</small></div>
+      @if(effectivePermission(t);as permission){<small>{{permission}} @if(outcomeLabel(t.outcome);as outcome){ · {{outcome}}}</small>}
+      @if(t.permissionWarning){<small class="warn">{{t.permissionWarning}}</small>}
       @if(t.dependencies){<small class="link" [class.warn]="blocked(t)"><x-icon name="GitBranch"/>{{parents(t).length}} dependencies · {{blocked(t)?'Blocked':'Ready'}}</small>}
       <div class="actions">
        @if(run(t.runId)){<button (click)="openRun(t.runId)">Session</button>}
@@ -113,13 +116,16 @@
    <label for="task-prompt">Task instructions</label><textarea id="task-prompt" required maxlength="8000" [value]="draft.prompt" (input)="draft.prompt=$any($event.target).value"></textarea>
    <div class="pair"><div><label for="assign">Assign to</label><select id="assign" [value]="draft.agentId" (change)="draft.agentId=$any($event.target).value"><option value="">Unassigned</option>@for(a of agents;track a.id){<option [value]="a.id">{{a.name}}</option>}</select></div>
    <div><label for="priority">Priority</label><select id="priority" [value]="draft.priority" (change)="draft.priority=$any($event.target).value">@for(k of priorities;track k){<option [value]="k">{{k}}</option>}</select></div></div>
-   <div class="checks"><label><input type="checkbox" [checked]="draft.writable" (change)="draft.writable=$any($event.target).checked">Workspace-write</label><label><input type="checkbox" [checked]="draft.isolate" (change)="draft.isolate=$any($event.target).checked">Git worktree</label></div>
+   <div class="checks"><label><input type="checkbox" [checked]="wantsWrite" [disabled]="!!writeRestriction&&!wantsWrite" (change)="permissionChoice=$any($event.target).checked">Workspace-write</label><label><input type="checkbox" [checked]="draft.isolate" (change)="draft.isolate=$any($event.target).checked">Git worktree</label></div>
+   @if(writeRestriction){<p class="warn" role="status">Workspace-write unavailable. {{writeRestriction}} @if(wantsWrite){Clear Workspace-write or change the assignment.}</p>}
    @if(store.tasks.length>(draft.id?1:0)){
     <details><summary>Dependencies ({{parents(draft).length}})</summary>
     @for(t of store.tasks;track t.id){@if(t.id!==draft.id){<label><input type="checkbox" [checked]="draft.dependencies.split(',').includes(t.id)" (change)="toggle(t.id)">{{t.title}}</label>}}</details>
    }
   </fieldset>
   @if(draft.id){
+   @if(effectivePermission(draft);as permission){<p>Effective permissions · {{permission}} @if(outcomeLabel(draft.outcome);as outcome){ · {{outcome}}}</p>}
+   @if(draft.permissionWarning){<p class="warn">{{draft.permissionWarning}}</p>}
    <label>Task history</label><div class="history">@for(h of transitions;track $index){<small>{{h.at|date:'MMM d HH:mm:ss'}} · {{h.status}} @if(run(h.runId)){<button type="button" (click)="openRun(h.runId)">Session</button>}</small>}</div>
    @if(!active(draft)&&draft.status!=='backlog'){<p class="hint">Saving edits returns this task to Backlog and retains its run history.</p>}
   }
@@ -138,7 +144,7 @@
  <div class="row foot">
  @if(modal==='entry'&&memo.id){<button class="stop" type="button" (click)="deleteEntry()">{{remove?'Confirm removal':'Delete entry'}}</button>}
  @if(modal==='task'&&['backlog','awaiting approval'].includes(draft.status)&&draft.id){<button type="button" class="stop" (click)="cancelDraft()">Cancel task</button>}
- @if(modal!=='task'||!active(draft)){<button class="primary" [disabled]="busy">{{modal==='task'?(draft.id?'Save task':'Create task'):modal==='entry'?'Save entry':'Save limits'}}</button>}
+ @if(modal!=='task'||!active(draft)){<button class="primary" [disabled]="busy||(modal==='task'&&wantsWrite&&!!writeRestriction)">{{modal==='task'?(draft.id?'Save task':'Create task'):modal==='entry'?'Save entry':'Save limits'}}</button>}
  </div>
  </form>
 </dialog>

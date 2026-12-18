@@ -76,7 +76,7 @@ test('XenoBoard API', async t => {
     await request('agents', 409, { ...agent, name: ' qa ' })
     assert.deepEqual(await request('agents/' + id, 200), {
       id, ...agent, provider: 'codex', model: '', effort: '', avatar: '', skills: '', mcp: '',
-      tools: 'default', access: 'ask', minutes: 15, budget: null
+      tools: 'default', access: 'ask', defaultPermission: 'read-only', minutes: 15, budget: null
     })
     const submitted = await run(id, 'TEST_PROMPT')
     const done = await waitFor(submitted.id, 'completed')

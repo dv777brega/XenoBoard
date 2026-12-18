@@ -12,6 +12,25 @@ sealed class ProviderRegistry(IEnumerable<IAgentProvider> adapters)
     public bool Has(string? id) => id != null && providers.ContainsKey(id);
     public IEnumerable<string> Ids => providers.Keys;
 
+    public async Task<Dictionary<string, ProviderInfo>> InspectRoster(IEnumerable<Agent> roster, CancellationToken token)
+    {
+        var statuses = await Task.WhenAll(roster.Select(a => a.Provider).Distinct().Select(id => Info(id, token)));
+        return statuses.ToDictionary(info => info.Id);
+    }
+
+    public static string? WriteIssue(ProviderInfo info, Agent agent)
+    {
+        if (agent.Access == "read-only") return $"Workspace-write is unavailable because {agent.Name} is restricted to read-only in its profile.";
+        if (info.Capabilities.Length > 0 && !info.Capabilities.Contains("write"))
+            return $"Workspace-write is unavailable because {info.Name} supports read-only execution only.";
+        if (!info.Available) return $"Workspace-write is unavailable because {info.Name} is unavailable. {info.Message}";
+        if (!info.Capabilities.Contains("write")) return $"Workspace-write is unavailable because {info.Name} supports read-only execution only.";
+        return null;
+    }
+
+    public static bool CanDelegateWrite(IEnumerable<Agent> roster, IReadOnlyDictionary<string, ProviderInfo> statuses) =>
+        roster.Any(agent => WriteIssue(statuses[agent.Provider], agent) == null);
+
     readonly ConcurrentDictionary<string, (bool Verified, DateTime? Until)> health = new();
     public void Report(string provider, bool success, DateTime? limitedUntil) =>
         health.AddOrUpdate(provider, (success, limitedUntil), (_, old) => (old.Verified || success, limitedUntil));
@@ -54,24 +73,29 @@ sealed class ProviderRegistry(IEnumerable<IAgentProvider> adapters)
 
     public string? Check(ProviderInfo info, Agent agent, NewRun input)
     {
+        if (agent.Id != "xeno" && input.Writable && WriteIssue(info, agent) is string writeIssue) return writeIssue;
         if (!info.Available) return info.Message;
         if (!info.Capabilities.Contains("read")) return "The runtime has no safe read mode.";
         bool Supports(string name) => info.Capabilities.Contains(name);
         if (agent.Id == "xeno" && !Supports("coordinator")) return "This provider cannot coordinate tasks.";
-        if (agent.Id != "xeno" && input.Writable && (agent.Access == "read-only" || !Supports("write")))
-            return "Workspace write is disabled for this profile or runtime.";
         if (input.SessionId.Length > 0 && !Supports("resume")) return "Native continuation is unavailable.";
         if (agent.Budget != null && !Supports("budget")) return "Provider cannot enforce a spending limit.";
         if (agent.Tools == "files" && !Supports("files")) return "Provider cannot restrict tools to files.";
         if (McpApi.Validate(agent.Provider,agent.Mcp) is string problem) return problem;
         if (agent.Mcp.Length > 0 && (!Supports("mcp") || agent.Tools == "files"))
             return "This tool policy excludes MCP.";
-        if (input.Model.Length == 0 && input.Effort.Length == 0)
+        return ModelIssue(info, input.Model, input.Effort);
+    }
+
+    public static string? ModelIssue(ProviderInfo info, string? modelId, string? effort)
+    {
+        if (modelId == "" && effort == "")
             return info.Id == "ollama" ? "Choose a local tool-capable model." : null;
-        if (!SafeModel(input.Model)) return "Invalid model name.";
-        var model = info.Models.FirstOrDefault(m => m.Id == input.Model);
-        if (model == null && info.Id is "codex" or "ollama") return "Choose an available model.";
-        if (input.Effort != "" && model?.Efforts.Contains(input.Effort) != true)
+        if (!SafeModel(modelId)) return "Invalid model name.";
+        var model = info.Models.FirstOrDefault(m => m.Id == modelId);
+        if (model == null && info.Id is not ("copilot" or "kimi"))
+            return $"Choose an available model for {info.Name}.";
+        if (effort == null || effort != "" && model?.Efforts.Contains(effort) != true)
             return "Unsupported reasoning effort.";
         return null;
     }

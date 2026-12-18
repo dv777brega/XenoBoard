@@ -7,6 +7,7 @@ abstract class CliProvider(string id, string name, string docs, string install, 
     string[] capabilities, string? keyVariable = null) : IAgentProvider
 {
     public string Id => id;
+    public bool SupportsWorkspaceWrite => capabilities.Contains("write");
     protected virtual ProviderModel[] Models => [];
     protected virtual string? Key => keyVariable == null ? null : Secrets.Read(Id);
     protected virtual Task<(bool? Auth, bool Ready, string Message)> Authenticate(string version, string? key, CancellationToken token)
@@ -174,7 +175,7 @@ abstract class CliProvider(string id, string name, string docs, string install, 
             {
                 if (string.IsNullOrWhiteSpace(line)) continue;
                 using var doc = JsonDocument.Parse(line);
-                if (stream.Update(doc.RootElement))
+                if (stream.ReadEvent(doc.RootElement))
                 {
                     var p = stream.Snapshot();
                     publish(p with { Output = Clean(p.Output), Terminal = Clean(p.Terminal) });
@@ -207,12 +208,23 @@ abstract class CliStream
     protected string Output = "", Terminal = "";
     protected long? InputTokens, Cached, OutputTokens;
     protected string? SessionId;
+    string? reportedModel;
     readonly ProviderEvents events = new();
     public Func<string,string> Sanitize { get; set; } = Secrets.Redact;
     protected void Event(string type, string name, string text, string? path = null) =>
         events.Add(type, Sanitize(name), Sanitize(text), path == null ? null : Sanitize(path));
     public abstract bool Update(JsonElement root);
-    public virtual ProviderProgress Snapshot() => new(Output, Terminal, InputTokens, Cached, OutputTokens, SessionId, events.Json);
+    public bool ReadEvent(JsonElement root)
+    {
+        var model = Text(root, "model");
+        if (Text(root, "type") == "assistant")
+            model = Text(Field(root, "message"), "model") ?? model;
+        var changed = model != null && model != "default" && model != reportedModel &&
+            ProviderRegistry.SafeModel(model) && Sanitize(model) == model;
+        if (changed) reportedModel = model;
+        return Update(root) || changed;
+    }
+    public virtual ProviderProgress Snapshot() => new(Output, Terminal, InputTokens, Cached, OutputTokens, SessionId, events.Json, reportedModel);
     protected static JsonElement Field(JsonElement parent, string name) =>
         parent.ValueKind == JsonValueKind.Object && parent.TryGetProperty(name, out var value) ? value : default;
     protected static string? Text(JsonElement parent, string name) =>

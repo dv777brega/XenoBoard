@@ -5,6 +5,7 @@ using System.Text.Json.Nodes;
 sealed class OllamaProvider : IAgentProvider
 {
     public string Id => "ollama";
+    public bool SupportsWorkspaceWrite => true;
     static int Port => ushort.TryParse(Environment.GetEnvironmentVariable("XENO_OLLAMA_PORT"), out var port) && port > 0 ? port : 11434;
     readonly HttpClient client = new(new HttpClientHandler { UseProxy = false, AllowAutoRedirect = false })
     {
@@ -67,7 +68,9 @@ sealed class OllamaProvider : IAgentProvider
         string output = "", terminal = "";
         long? input = null, generated = null;
         var events = new ProviderEvents();
-        void Report() => publish(new(Secrets.Redact(output), Secrets.Redact(terminal), input, null, generated, Events:events.Json));
+        string? reportedModel = null;
+        void Report() => publish(new(Secrets.Redact(output), Secrets.Redact(terminal), input, null, generated,
+            Events:events.Json, ReportedModel:reportedModel));
         for (int turn = 0; turn < 16; turn++)
         {
             var request = new Dictionary<string,object> { ["model"] = run.Model, ["messages"] = messages, ["stream"] = true };
@@ -84,6 +87,8 @@ sealed class OllamaProvider : IAgentProvider
             while (await reader.ReadLineAsync(token) is string line)
             {
                 var chunk = JsonNode.Parse(line);
+                if (chunk?["model"] is JsonValue model && model.TryGetValue<string>(out var id))
+                    reportedModel = id;
                 if (chunk?["error"] != null) return "Ollama reported an inference error.";
                 var message = chunk?["message"];
                 var text = message?["content"]?.ToString() ?? "";
