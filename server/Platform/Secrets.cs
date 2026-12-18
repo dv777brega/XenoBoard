@@ -1,7 +1,7 @@
 using System.Diagnostics;
 using System.Text.RegularExpressions;
 
-// Only the signed-in desktop user's Secret Service stores custom provider keys.
+// No plaintext fallback when the user's credential store is unavailable.
 static class Secrets
 {
     static readonly Regex Pattern = new(
@@ -14,9 +14,10 @@ static class Secrets
 
     static string? Invoke(string action, string id, string? value)
     {
+        if (OperatingSystem.IsWindows()) return WinNative.Key(action,id,value);
         if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("DBUS_SESSION_BUS_ADDRESS"))
-            || !File.Exists("/usr/bin/secret-tool")) return null;
-        var start = new ProcessStartInfo("/usr/bin/secret-tool")
+            || Tools.Find("secret-tool") is not string command) return null;
+        var start = new ProcessStartInfo(command)
         {
             UseShellExecute = false, RedirectStandardInput = true, RedirectStandardOutput = true,
             RedirectStandardError = true

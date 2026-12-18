@@ -19,7 +19,7 @@ static class ExtensionApi
         };
         foreach (var (provider,root,depth) in roots)
         {
-            if (!Directory.Exists(root) || Platform.Canonical(root)!=root) continue;
+            if (Platform.Canonical(root)!=Path.GetFullPath(root)) continue;
             var options = new EnumerationOptions {RecurseSubdirectories=true, MaxRecursionDepth=depth-1,
                 AttributesToSkip=FileAttributes.ReparsePoint,IgnoreInaccessible=true};
             foreach (var folder in Directory.EnumerateDirectories(root,"*",options).Take(500))

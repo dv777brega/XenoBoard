@@ -102,6 +102,11 @@
           }}<x-icon name="ChevronDown" />
         </button>
 
+        @if(system?.desktop){
+          <button class="small" title="Quit XenoBoard" aria-label="Quit XenoBoard" (click)="show('Quit XenoBoard')">
+            <x-icon name="X"/>
+          </button>
+        }
         <button
           class="small density"
           [attr.aria-pressed]="compact"
@@ -700,7 +705,22 @@
     <h2>{{ dialog }}</h2>
     <button class="small" aria-label="Close" (click)="close()"><x-icon name="X" /></button>
   </div>
-  @if (dialog === "Project directory") {
+  @if(dialog === "Welcome to XenoBoard"){
+    <p>Choose a provider to install its runtime, sign in with your account and test the connection. You can add more in Providers.</p>
+    @for(p of providers;track p.id){
+      <section class="guide">
+        <div class="row push"><x-provider [id]="p.id"/>
+          <button class="secondary" (click)="show('Connect provider',p.id)">Set up {{p.name}}</button>
+        </div>
+        <small>{{p.message}}</small>
+      </section>
+    }
+    <p>Git is optional for worktrees. Closing a tab leaves jobs running. Use Quit XenoBoard to stop the server.</p>
+    <button class="primary" (click)="close()">Continue to dashboard</button>
+  } @else if(dialog === "Quit XenoBoard"){
+    <p>Stop the local server for all tabs? Finish or cancel running jobs first.</p>
+    <button class="primary" (click)="quit()">Stop server</button>
+  } @else if (dialog === "Project directory") {
     <x-directory [initial]="project" (projectChosen)="chooseProject($event)" />
   } @else if (dialog === "System monitor") {
     @if (system && !stale) {
@@ -845,8 +865,21 @@
         <h2><b>1</b>Install the official runtime</h2>
         @if (p.installed) {
           <small class="lit">Detected {{ p.version }}</small>
+        } @else if (p.installer) {
+          <pre>{{ p.installer }}</pre>
+          <p>This opens a terminal to install third-party software on this computer.</p>
+          <button class="secondary" [disabled]="busy"
+            (click)="installCommand===p.installer ? action('providers/'+p.id+'/install',{command:p.installer,confirm:true}) : installCommand=p.installer">
+            {{installCommand===p.installer?'Confirm installation':'Install runtime'}}
+          </button>
         } @else if (p.install) {
-          <pre>{{ p.install }}</pre>
+          @if(system?.windows){
+            <p>Install a native .exe from the provider. Batch wrappers are unsupported. Restart XenoBoard after changing PATH.</p>
+            <a href="https://learn.microsoft.com/windows/package-manager/winget/" target="_blank" rel="noopener noreferrer">Get WinGet</a>
+          } @else {
+            <pre>{{ p.install }}</pre>
+            @if(p.install.startsWith('npm')){<a href="https://nodejs.org/en/download" target="_blank" rel="noopener noreferrer">Get Node.js and npm</a>}
+          }
         }
         @if (p.docs) {
           <a [href]="p.docs" target="_blank" rel="noopener noreferrer"
@@ -895,6 +928,7 @@
       </section>
       <section class="guide">
         <h2><b>3</b>Verify the connection</h2>
+        @if(system?.desktop){<button class="secondary" (click)="show('Welcome to XenoBoard')">Choose provider</button>}
         <button class="primary" [disabled]="!!testing || busy" (click)="testProvider(p.id)">
           {{ testing ? "Testing…" : "Test connection" }}
         </button>

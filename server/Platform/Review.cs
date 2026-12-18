@@ -88,7 +88,7 @@ static class Review
 
     static async Task<string?> Git(string cwd, string? index, string? input, CancellationToken token, params string[] args)
     {
-        var start = new ProcessStartInfo("/usr/bin/git")
+        var start = new ProcessStartInfo(Tools.Git)
         {
             WorkingDirectory = cwd, UseShellExecute = false, RedirectStandardInput = true,
             RedirectStandardOutput = true, RedirectStandardError = true
@@ -96,7 +96,7 @@ static class Review
         start.Environment["GIT_TERMINAL_PROMPT"] = "0";
         start.Environment["GIT_OPTIONAL_LOCKS"] = "0";
         if (index != null) start.Environment["GIT_INDEX_FILE"] = index;
-        foreach (var arg in new[] { "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false" }.Concat(args))
+        foreach (var arg in new[] { "-c", Tools.DisableGitHooks, "-c", "core.fsmonitor=false" }.Concat(args))
             start.ArgumentList.Add(arg);
         using var process = Process.Start(start)!;
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(token);

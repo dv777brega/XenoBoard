@@ -64,6 +64,8 @@ export interface SystemInfo {
   workspace: string;
   models: { id: string; efforts: string[] }[];
   canPause: boolean;
+  desktop: boolean;
+  windows: boolean;
 }
 export interface Directory {
   path: string;
@@ -180,6 +182,7 @@ export interface Provider {
   capabilities: string[];
   docs: string;
   install: string;
+  installer?: string;
   login: string;
   supportsKey: boolean;
   hasKey: boolean;

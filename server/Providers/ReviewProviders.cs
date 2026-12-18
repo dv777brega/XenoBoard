@@ -9,11 +9,11 @@ abstract class ReviewProvider(string id, string name, string docs, string instal
 {
     protected override Task<(bool?, bool, string)> Authenticate(string version, string? key, CancellationToken token)
     {
-        var ready = OperatingSystem.IsLinux() && File.Exists("/usr/bin/bwrap") &&
-            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile).StartsWith("/home/", StringComparison.Ordinal);
+        var ready = OperatingSystem.IsLinux() && Tools.Bubblewrap!=null &&
+            Path.GetDirectoryName(Tools.Home) is string parent && parent!=Path.GetPathRoot(Tools.Home);
         return Task.FromResult<(bool?, bool, string)>((null, ready, ready ?
             "Read-only preview. Authentication unverified until execution. Use native sign-in or a supported key."
-            : "Requires Linux bubblewrap and a home directory under /home."));
+            : "Requires Linux bubblewrap and a dedicated user home."));
     }
     protected abstract List<string> Arguments(string rules);
     protected abstract CliStream Stream();

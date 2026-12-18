@@ -35,9 +35,7 @@ public sealed partial class BoardStore : IDisposable
 
     public BoardStore()
     {
-        var path = Environment.GetEnvironmentVariable("XENO_DATA_DIR");
-        if (string.IsNullOrWhiteSpace(path))
-            path = Path.Combine(AppContext.BaseDirectory, "data");
+        var path = Tools.Data;
 
         if (OperatingSystem.IsWindows())
             Directory.CreateDirectory(path);

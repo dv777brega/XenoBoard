@@ -3,8 +3,12 @@ using System.Runtime.CompilerServices;
 using System.Text.RegularExpressions;
 using XenoBoard.Data;
 
-var builder = WebApplication.CreateBuilder(args);
-if (string.IsNullOrEmpty(builder.Configuration["urls"]))
+if (Desktop.Enabled && !await Desktop.Start(args)) return;
+var builder = WebApplication.CreateBuilder(new WebApplicationOptions {
+    Args=Desktop.Enabled ? [] : args, ContentRootPath=Desktop.Enabled ? AppContext.BaseDirectory : null
+});
+if (Desktop.Enabled) Desktop.Configure(builder);
+else if (string.IsNullOrEmpty(builder.Configuration["urls"]))
     builder.WebHost.UseUrls("http://localhost:5180");
 builder.WebHost.ConfigureKestrel(options =>
 {
@@ -66,6 +70,7 @@ app.Use(async (ctx, next) =>
 });
 app.UseResponseCompression();
 app.UseStaticFiles();
+if (Desktop.Enabled) Desktop.Map(app,args);
 Platform.Map(app);
 ProviderRegistry.Map(app);
 Review.Map(app);
@@ -277,7 +282,9 @@ app.MapDelete("/api/runs/{id}", (string id, BoardStore db) =>
 
 app.MapFallback("/api/{**path}", () => Error(404, "API route not found."));
 app.MapFallbackToFile("index.html");
-app.Run();
+try { await app.RunAsync(); }
+catch (Exception e) when (Desktop.Enabled && e is IOException or UnauthorizedAccessException or Microsoft.Data.Sqlite.SqliteException)
+{ Desktop.Error("Cannot start XenoBoard. Check the port, data directory permissions and other running instances."); }
 
 static bool Valid(string? text, int length) =>
     !string.IsNullOrWhiteSpace(text) && text.Length <= length && !text.Contains('\0');

@@ -22,7 +22,7 @@ static class Platform
         {
             var (cpuPercent, ramUsedBytes, ramTotalBytes) = Resources();
             return Results.Ok(new { cpuPercent, ramUsedBytes, ramTotalBytes, workspace = Workspace,
-                models = CodexModels(), canPause = OperatingSystem.IsLinux() && File.Exists("/usr/bin/setsid") });
+                desktop=Desktop.Enabled, windows=OperatingSystem.IsWindows(), models = CodexModels(), canPause = Tools.Setsid!=null });
         });
         app.MapGet("/api/projects", async (string? path, CancellationToken token) =>
         {
@@ -116,7 +116,7 @@ static class Platform
     {
         var path = Canonical(string.IsNullOrEmpty(input.Project) ? Workspace : input.Project);
         if (path == null) return (input, "Choose an existing absolute project directory.");
-        if (input.Writable && (path == "/" || path == Home))
+        if (input.Writable && (Path.GetPathRoot(path)==path || path==Canonical(Home)))
             return (input, "Select a specific project directory for write access.");
         if (input.Isolate && !Directory.Exists(Path.Combine(path, ".git")) && !File.Exists(Path.Combine(path, ".git")))
             return (input, "Isolation requires a Git project root with a commit.");
@@ -130,8 +130,10 @@ static class Platform
 
     internal static string? Canonical(string path)
     {
-        if (!Path.IsPathFullyQualified(path) || path.Any(char.IsControl) || !Directory.Exists(path)) return null;
-        if (!OperatingSystem.IsLinux()) return Path.GetFullPath(path);
+        if (!Path.IsPathFullyQualified(path) || path.Any(char.IsControl) ||
+            (OperatingSystem.IsWindows() && (path.Length<3 || path[1]!=':' || path.AsSpan(2).Contains(':'))) ||
+            !Directory.Exists(path)) return null;
+        if (OperatingSystem.IsWindows()) return WinNative.DirectoryPath(path);
         var value = realpath(path, IntPtr.Zero);
         try { return Marshal.PtrToStringUTF8(value); }
         finally { Marshal.FreeHGlobal(value); }
@@ -185,13 +187,13 @@ static class Platform
     {
         if (!Directory.Exists(Path.Combine(project, ".git")) && !File.Exists(Path.Combine(project, ".git"))) return false;
         try { return await Git(project, token, "rev-parse", "--verify", "HEAD^{commit}"); }
-        catch (System.ComponentModel.Win32Exception) { return false; }
+        catch (Exception e) when (e is System.ComponentModel.Win32Exception or IOException) { return false; }
     }
 
     public static async Task<string> Worktree(string project, string id, CancellationToken token)
     {
         if (!await GitRoot(project, token)) throw new InvalidOperationException("Git isolation requires a committed HEAD.");
-        var root = Environment.GetEnvironmentVariable("XENO_DATA_DIR") ?? Path.Combine(AppContext.BaseDirectory, "data");
+        var root = Tools.Data;
         var path = Path.GetFullPath(Path.Combine(root, "worktrees", id));
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         if (!await Git(project, token, "worktree", "add", "--detach", path, "HEAD"))
@@ -201,13 +203,13 @@ static class Platform
 
     static async Task<bool> Git(string project, CancellationToken token, params string[] args)
     {
-        var start = new ProcessStartInfo("git")
+        var start = new ProcessStartInfo(Tools.Git)
         {
             WorkingDirectory = project, UseShellExecute = false, RedirectStandardOutput = true,
             RedirectStandardError = true, RedirectStandardInput = true
         };
         start.Environment["GIT_TERMINAL_PROMPT"] = "0";
-        foreach (var arg in new[] { "-c", "core.hooksPath=/dev/null" }.Concat(args)) start.ArgumentList.Add(arg);
+        foreach (var arg in new[] { "-c", Tools.DisableGitHooks }.Concat(args)) start.ArgumentList.Add(arg);
         using var process = Process.Start(start)!;
         process.StandardInput.Close();
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(token);

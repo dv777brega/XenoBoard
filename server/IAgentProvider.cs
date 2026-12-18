@@ -6,7 +6,7 @@ record ProviderInfo(string Id, string Name, bool Installed, string Version, bool
     bool Available, string Message, ProviderModel[] Models, string[] Capabilities,
     string Docs, string Install, string Login, bool SupportsKey = false, bool HasKey = false,
     bool LiveVerified = false, DateTime? RateLimitedUntil = null, bool Preview = false,
-    UsageWindow? Window = null);
+    UsageWindow? Window = null, string? Installer = null);
 record UsageWindow(string Type, string Status, double? Utilization, DateTime? Reset);
 record ProviderProgress(string Output, string Terminal = "", long? InputTokens = null,
     long? CachedInputTokens = null, long? OutputTokens = null, string? SessionId = null, string Events = "[]",

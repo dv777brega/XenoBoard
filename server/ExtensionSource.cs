@@ -80,9 +80,9 @@ static class ExtensionSource
         }
         else
         {
-            var root = Path.Combine(source,path).TrimEnd('/');
-            if (!Path.IsPathFullyQualified(root) || root.Any(char.IsControl) || root == "/" ||
-                Platform.Canonical(root) != Path.GetFullPath(root).TrimEnd('/'))
+            var root = Path.TrimEndingDirectorySeparator(Path.Combine(source,path.Replace('/',Path.DirectorySeparatorChar)));
+            if (!Path.IsPathFullyQualified(root) || root.Any(char.IsControl) || root==Path.GetPathRoot(root) ||
+                Platform.Canonical(root) != Path.GetFullPath(root))
                 throw new InvalidDataException("Choose an existing absolute extension folder without symlinks.");
             var keys = known.AsEnumerable();
             var skills = Path.Combine(root,"skills");
@@ -90,7 +90,7 @@ static class ExtensionSource
                 keys = keys.Concat(Directory.EnumerateDirectories(skills).Select(d => "skills/"+Path.GetFileName(d)+"/SKILL.md"));
             foreach (var key in keys)
             {
-                var file = Path.Combine(root,key);
+                var file = Path.Combine(root,key.Replace('/',Path.DirectorySeparatorChar));
                 if (!File.Exists(file)) continue;
                 var parent = Path.GetDirectoryName(file)!;
                 if (!Safe(key) || Platform.Canonical(parent) != parent || new FileInfo(file).LinkTarget != null)

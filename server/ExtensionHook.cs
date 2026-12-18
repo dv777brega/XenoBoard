@@ -3,16 +3,19 @@ using System.Text;
 
 static class ExtensionHook
 {
-    public const string Preview = "bwrap --unshare-all --die-with-parent --new-session --clearenv --ro-bind /usr /usr --symlink usr/lib /lib --symlink usr/lib /lib64 --proc /proc --dev /dev --tmpfs /tmp -- /usr/bin/prlimit --as=4294967296 --cpu=2 --nproc=32 -- /usr/bin/node --permission --disable-proto=throw --input-type=commonjs -";
-    public static bool Supported => File.Exists("/usr/bin/bwrap") && File.Exists("/usr/bin/node") && File.Exists("/usr/bin/prlimit");
+    static readonly string? Node=Tools.Find("node"), Limit=Tools.Find("prlimit");
+    public static string Preview => $"bwrap --unshare-all --die-with-parent --new-session --clearenv --ro-bind /usr /usr --symlink usr/lib /lib --symlink usr/lib /lib64 --proc /proc --dev /dev --tmpfs /tmp -- {Limit} --as=4294967296 --cpu=2 --nproc=32 -- {Node} --permission --disable-proto=throw --input-type=commonjs -";
+    public static bool Supported => Tools.Bubblewrap!=null && Safe(Node) && Safe(Limit);
+    // Only system binaries inside the read-only sandbox mount can be used.
+    static bool Safe(string? path) => path!=null && path.StartsWith("/usr/",StringComparison.Ordinal) && !path.Any(char.IsWhiteSpace);
     public static async Task<string> Run(string script,CancellationToken token)
     {
         if (!Supported) throw new InvalidDataException("The isolated hook runtime is unavailable.");
-        var start = new ProcessStartInfo("/usr/bin/bwrap") {UseShellExecute=false,WorkingDirectory="/",
+        var start = new ProcessStartInfo(Tools.Bubblewrap!) {UseShellExecute=false,WorkingDirectory="/",
             RedirectStandardInput=true,RedirectStandardOutput=true,RedirectStandardError=true};
         foreach (var arg in Preview.Split(' ').Skip(1)) start.ArgumentList.Add(arg);
         start.Environment.Clear();
-        start.Environment["PATH"]="/usr/bin";
+        start.Environment["PATH"]=Path.GetDirectoryName(Node);
         using var process = Process.Start(start) ?? throw new InvalidDataException("Could not start isolated hook.");
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
         timeout.CancelAfter(TimeSpan.FromSeconds(5));

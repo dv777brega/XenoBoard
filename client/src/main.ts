@@ -105,7 +105,7 @@ export class App {
     } catch {}
   }
   get projectName() {
-    return this.project.split('/').filter(Boolean).at(-1) || this.project || 'Choose project';
+    return this.project.split(/[\\/]/).filter(Boolean).at(-1) || this.project || 'Choose project';
   }
   openSession(run: Run) {
     this.close();
@@ -148,6 +148,14 @@ export class App {
     this.focusMode = false;
   }
   dialog = '';
+  installCommand = '';
+  async quit(){
+    try {
+      await this.request('desktop/quit',{confirm:true});
+      this.close();
+      document.body.textContent='XenoBoard stopped. You can close this tab.';
+    } catch(e){this.error=(e as Error).message;this.cd.markForCheck();}
+  }
   query = '';
   status = '';
   selectedId = this.pref('agent') ?? '';
@@ -321,7 +329,9 @@ export class App {
       else if (path.endsWith('/merge')) {
         this.review = undefined;
         this.note = 'Changes applied to the project. Review before committing.';
-      } else if (path.endsWith('/login'))
+      } else if (path.endsWith('/install'))
+        this.note = 'Installer opened. Finish in the terminal, then test the connection.';
+      else if (path.endsWith('/login'))
         this.note = 'Complete the official sign-in in the terminal, then test the connection.';
       else {
         this.note = body
@@ -496,8 +506,13 @@ export class App {
         this.cd.markForCheck();
       }
     });
-    this.monitor();
-    this.loadProviders();
+    Promise.all([this.monitor(),this.loadProviders()]).then(()=>{
+      if(this.system?.desktop && !this.pref('setup') && !this.dialog){
+        this.show('Welcome to XenoBoard');
+        this.savePref('setup',true);
+        this.cd.markForCheck();
+      }
+    });
     setInterval(() => {
       if (!document.hidden && !this.testing && !this.busy) this.loadProviders();
     }, 30000);
@@ -608,6 +623,7 @@ export class App {
     this.note = '';
     this.review = undefined;
     if (dialog === 'Execution limits' && this.limits) this.editedLimits = structuredClone(this.limits);
+    this.installCommand = '';
     this.dialog = dialog;
     this.detailId = id;
     this.error = '';

@@ -16,11 +16,10 @@ sealed class OllamaProvider : IAgentProvider
     {
         var version = "";
         var models = new List<ProviderModel>();
-        var installed = (Environment.GetEnvironmentVariable("PATH") ?? "").Split(':')
-            .Any(dir => Path.IsPathFullyQualified(dir) && File.Exists(Path.Combine(dir, "ollama")));
+        var installed = Tools.Find("ollama")!=null;
         ProviderInfo Result(string message) => new(Id, "Ollama", installed, version, null,
             models.Count > 0, message, models.ToArray(), ["read","write","files","tools","usage","cancel","coordinator","streaming"],
-            "https://docs.ollama.com/capabilities/tool-calling", "https://ollama.com/download/linux",
+            "https://docs.ollama.com/capabilities/tool-calling", "https://ollama.com/download",
             "Start ollama serve and pull a local model with tool support.");
         try
         {
@@ -140,7 +139,9 @@ sealed class OllamaProvider : IAgentProvider
         foreach (var part in path.Split('/'))
         {
             if (part == ".") continue;
-            if (part.Length == 0 || part.StartsWith('.')) return "Access denied.";
+            if (part.Length == 0 || part.StartsWith('.') || part.IndexOfAny(Path.GetInvalidFileNameChars())>=0 ||
+                OperatingSystem.IsWindows() && (part.EndsWith('.') || part.EndsWith(' ') ||
+                    System.Text.RegularExpressions.Regex.IsMatch(part,@"(?i)^(CON|PRN|AUX|NUL|COM\d|LPT\d)(\.|$)"))) return "Access denied.";
             file = Path.Combine(file, part);
             if (new FileInfo(file).LinkTarget != null) return "Access denied.";
         }

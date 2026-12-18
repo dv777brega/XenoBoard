@@ -55,6 +55,7 @@ static class ExtensionRuntime
 
     public static async Task<bool> Supported(string id, CancellationToken token)
     {
+        if (OperatingSystem.IsWindows() && id is "gemini" or "copilot") return false;
         if (Commands(id) == null || CliProvider.Resolve(id) is not string binary) return false;
         using var temp = new Scratch();
         try
@@ -85,6 +86,7 @@ static class ExtensionRuntime
         var start = new ProcessStartInfo(binary) { WorkingDirectory=root, UseShellExecute=false,
             RedirectStandardOutput=true, RedirectStandardError=true, RedirectStandardInput=true };
         start.Environment.Clear();
+        Tools.WindowsEnvironment(start,root);
         start.Environment["PATH"] = Environment.GetEnvironmentVariable("PATH");
         start.Environment["HOME"] = root;
         start.Environment["CODEX_HOME"] = Directory.CreateDirectory(Path.Combine(root,".codex")).FullName;

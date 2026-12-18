@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=XenoBoard
+Comment=Manage local development agents and projects
+Exec=XenoBoard
+Icon=xenoboard
+Terminal=false
+StartupNotify=false
+Categories=Development;
+Keywords=AI;Agents;Codex;

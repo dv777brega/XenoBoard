@@ -42,6 +42,7 @@ sealed class ProviderRegistry(IEnumerable<IAgentProvider> adapters)
         var usage = id == "claude" ? ClaudeStream.Latest : null;
         var until = usage is {Status:"rejected"} && usage.Reset > DateTime.UtcNow ? usage.Reset : state.Until;
         return result with {
+            Installer = !result.Installed && Desktop.Enabled ? Installation(id)?.Display : null,
             LiveVerified = state.Verified && result.Available,
             Preview = id is "copilot" or "gemini" or "kimi",
             RateLimitedUntil = until > DateTime.UtcNow ? until : null,
@@ -103,8 +104,35 @@ sealed class ProviderRegistry(IEnumerable<IAgentProvider> adapters)
     public static bool SafeModel(string? value) => value != null &&
         Regex.IsMatch(value, @"\A[a-zA-Z0-9][a-zA-Z0-9_:./@+-]{0,159}\z") && !value.Contains("..");
 
+    record Installer(string Program,string[] Args)
+    {
+        public string Display => Path.GetFileName(Program)+" "+string.Join(" ", Args.Select(a=>a.Contains(' ') ? $"\"{a}\"" : a));
+    }
+    static Installer? Installation(string id)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            var package=id switch { "claude"=>"Anthropic.ClaudeCode","codex"=>"OpenAI.Codex","ollama"=>"Ollama.Ollama",_=>null };
+            return package!=null && Tools.Find("winget") is string winget ?
+                new(winget,["install","--source","winget","--exact","--id",package]) : null;
+        }
+        var npmPackage=id switch { "codex"=>"@openai/codex","gemini"=>"@google/gemini-cli",
+            "copilot"=>"@github/copilot",_=>null };
+        return npmPackage!=null && Tools.Find("npm") is string npm ?
+            new(npm,["install","--global","--prefix",Path.Combine(Tools.Home,".local"),npmPackage]) : null;
+    }
+
+    record InstallApproval(string Command, bool Confirm);
     public static void Map(WebApplication app)
     {
+        if (Desktop.Enabled)
+            app.MapPost("/api/providers/{id}/install", (string id,InstallApproval approval) =>
+            {
+                if (!approval.Confirm || Installation(id) is not Installer installer || installer.Display!=approval.Command)
+                    return Invalid("Review the current provider installation command first.");
+                return Tools.OpenTerminal(installer.Program,installer.Args) ? Results.Accepted() :
+                    Invalid("Unable to open a terminal. Follow the official provider instructions.");
+            });
         app.MapGet("/api/providers", async (ProviderRegistry registry, CancellationToken token) =>
             await Task.WhenAll(registry.Ids.Select(id => registry.Info(id, token))));
         app.MapPost("/api/providers/{id}/test", async (string id, ProviderRegistry registry, CancellationToken token) =>
@@ -129,16 +157,10 @@ sealed class ProviderRegistry(IEnumerable<IAgentProvider> adapters)
         app.MapPost("/api/providers/{id}/login", async (string id, ProviderRegistry registry, CancellationToken token) =>
         {
             if (!registry.Has(id) || !(await registry.Info(id, token)).Capabilities.Contains("login")
-                || CliProvider.Resolve(id) is not string binary || !File.Exists("/usr/bin/konsole"))
+                || CliProvider.Resolve(id) is not string binary
+                || !Tools.OpenTerminal(binary, id switch { "claude"=>["auth","login"], "gemini"=>[], _=>["login"] }))
                 return Invalid("Use the documented native CLI sign-in on this computer.");
-            var start = new ProcessStartInfo("/usr/bin/konsole") { UseShellExecute = false,
-                WorkingDirectory = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile) };
-            start.ArgumentList.Add("-e");
-            start.ArgumentList.Add(binary);
-            if (id == "claude") start.ArgumentList.Add("auth");
-            if (id != "gemini") start.ArgumentList.Add("login");
             registry.Reset(id);
-            using var process = Process.Start(start);
             return Results.Accepted();
         });
         app.MapGet("/api/limits", (BoardStore db) => db.Limits());
@@ -159,5 +181,5 @@ sealed class ProviderRegistry(IEnumerable<IAgentProvider> adapters)
     }
     record Credential(string Key);
     static IResult Invalid(string error) => Results.BadRequest(new { error });
-    static IResult Locked() => Results.Json(new { error = "Unlock your desktop Secret Service keyring and try again." }, statusCode: 503);
+    static IResult Locked() => Results.Json(new { error = OperatingSystem.IsWindows() ? "Check Windows Credential Manager and the 1280 character limit." : "Unlock your desktop Secret Service keyring and try again." }, statusCode: 503);
 }

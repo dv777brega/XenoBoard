@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+here="$(cd "$(dirname "$0")" && pwd -P)"
+data="${XDG_DATA_HOME:-$HOME/.local/share}"
+menu="$data/applications/io.github.dv777brega.XenoBoard.desktop"
+icon="$data/icons/hicolor/scalable/apps/xenoboard.svg"
+case "${1:-}" in
+  --integrate)
+    launcher="${APPIMAGE:-$here/XenoBoard}"
+    if [[ "$launcher" =~ [[:cntrl:]] || "$launcher" == *[\"\`\$\\]* ]]; then
+      echo "Move XenoBoard to a path without special shell characters." >&2
+      exit 1
+    fi
+    install -Dm644 "$here/xenoboard.svg" "$icon"
+    mkdir -p "$(dirname "$menu")"
+    while IFS= read -r line; do
+      if [[ $line == Exec=* ]]; then printf 'Exec="%s"\n' "${launcher//%/%%}"
+      else printf '%s\n' "$line"; fi
+    done < "$here/xenoboard.desktop" > "$menu"
+    exit 0 ;;
+  --remove-menu)
+    rm -f -- "$menu" "$icon"
+    exit 0 ;;
+esac
+exec "$here/app/XenoBoard" "$@"

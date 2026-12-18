@@ -26,7 +26,12 @@ sealed class Dispatcher(BoardStore db, ProviderRegistry providers, ILogger<Dispa
     TaskCompletionSource changed = new(TaskCreationOptions.RunContinuationsAsynchronously);
     Concurrency limits = db.Limits();
     public object Gate { get; } = new();
-    public bool Full => running.Count + pending.Count >= 32;
+    bool stopping;
+    public bool TryStop()
+    {
+        lock (Gate) return stopping = running.Count==0 && pending.Count==0;
+    }
+    public bool Full => stopping || running.Count + pending.Count >= 32;
 
     // Wake all idle workers on a state change. Each checks current limits while holding Gate.
     void Wake()
@@ -85,7 +90,7 @@ sealed class Dispatcher(BoardStore db, ProviderRegistry providers, ILogger<Dispa
     {
         lock (Gate)
         {
-            if (!OperatingSystem.IsLinux() || !running.TryGetValue(id, out var active) || !active.CanPause
+            if (Tools.Setsid==null || !running.TryGetValue(id, out var active) || !active.CanPause
                 || active.Process is not { HasExited: false } process
                 || db.GetRun(id)?.Status != (pause ? "running" : "paused")) return false;
             const int stop = 19, resume = 18;
@@ -99,8 +104,12 @@ sealed class Dispatcher(BoardStore db, ProviderRegistry providers, ILogger<Dispa
     protected override Task ExecuteAsync(CancellationToken stoppingToken) =>
         Task.WhenAll(Enumerable.Range(0, 16).Select(_ => Worker(stoppingToken)));
 
-    static bool Overlap(string left, string right) => left == right ||
-        left.StartsWith(right + "/", StringComparison.Ordinal) || right.StartsWith(left + "/", StringComparison.Ordinal);
+    static bool Overlap(string left, string right)
+    {
+        var comparison=OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        return left.Equals(right,comparison) || left.StartsWith(right+Path.DirectorySeparatorChar,comparison) ||
+            right.StartsWith(left+Path.DirectorySeparatorChar,comparison);
+    }
 
     Job? Next(out TimeSpan wait)
     {

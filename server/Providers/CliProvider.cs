@@ -16,33 +16,14 @@ abstract class CliProvider(string id, string name, string docs, string install, 
     public static string? Resolve(string id)
     {
         if (id is not ("claude" or "codex" or "gemini" or "copilot" or "kimi")) return null;
-        var tool = Environment.GetEnvironmentVariable("XENO_" + id.ToUpperInvariant());
-        IEnumerable<string> candidates = tool != null ? [tool] :
-            (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator)
-                .Where(Path.IsPathFullyQualified).Select(folder => Path.Combine(folder, id));
-        foreach (var path in candidates)
-        {
-            if (!Path.IsPathFullyQualified(path) || path.Any(char.IsControl) || !File.Exists(path)) continue;
-            try
-            {
-                if (!OperatingSystem.IsWindows())
-                {
-                    var mode = File.GetUnixFileMode(path);
-                    if ((mode & (UnixFileMode.OtherWrite | UnixFileMode.GroupWrite)) != 0
-                        || (mode & (UnixFileMode.UserExecute | UnixFileMode.GroupExecute | UnixFileMode.OtherExecute)) == 0) continue;
-                }
-                return Path.GetFullPath(path);
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
-        }
-        return null;
+        return Tools.Find(id, Environment.GetEnvironmentVariable("XENO_" + id.ToUpperInvariant()));
     }
 
     Process Start(string folder, IEnumerable<string> args, string? key, bool executing, string? sandbox = null)
     {
         var command = Resolve(Id) ?? throw new FileNotFoundException();
-        var group = executing && OperatingSystem.IsLinux() && File.Exists("/usr/bin/setsid");
-        var info = new ProcessStartInfo(group ? "/usr/bin/setsid" : command)
+        var group = executing && Tools.Setsid!=null;
+        var info = new ProcessStartInfo(group ? Tools.Setsid! : command)
         {
             WorkingDirectory = folder,
             UseShellExecute = false,
@@ -57,6 +38,7 @@ abstract class CliProvider(string id, string name, string docs, string install, 
 
         // Avoid passing keys, service settings, instrumentation and other providers' environments.
         info.Environment.Clear();
+        Tools.WindowsEnvironment(info);
         foreach (var variable in new[] { "HOME", "USER", "LANG", "LC_ALL", "XDG_RUNTIME_DIR",
             "DBUS_SESSION_BUS_ADDRESS", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME",
             "SSL_CERT_FILE", "SSL_CERT_DIR", "TZ" })
@@ -73,14 +55,14 @@ abstract class CliProvider(string id, string name, string docs, string install, 
     // Secondary CLIs run outside project configuration lookup, with the source mounted read-only.
     void ReviewSandbox(ProcessStartInfo info, string folder, string rules, string command, bool group, string? key)
     {
-        const string bwrap = "/usr/bin/bwrap";
+        var bwrap = Tools.Bubblewrap ?? throw new IOException();
         if (group) info.ArgumentList.Add(bwrap);
         else info.FileName = bwrap;
         void Args(params string[] values) { foreach (var value in values) info.ArgumentList.Add(value); }
         var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        if (!home.StartsWith("/home/", StringComparison.Ordinal)) throw new IOException();
+        if (Path.GetDirectoryName(home) is not string parent || parent==Path.GetPathRoot(home)) throw new IOException();
         Args("--die-with-parent", "--unshare-pid", "--unshare-ipc", "--ro-bind", "/", "/",
-            "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/home", "--tmpfs", "/tmp", "--tmpfs", "/run",
+            "--proc", "/proc", "--dev", "/dev", "--tmpfs", parent, "--tmpfs", "/tmp", "--tmpfs", "/run",
             "--dir", home, "--dir", "/tmp/work", "--ro-bind", folder, "/tmp/project",
             "--ro-bind", rules, "/tmp/rules", "--chdir", "/tmp/work");
         foreach (var part in new[] { ".local/bin", ".local/lib", ".local/share/uv", ".local/share/kimi",
@@ -121,6 +103,9 @@ abstract class CliProvider(string id, string name, string docs, string install, 
     {
         var installed = Resolve(Id) != null;
         var version = "";
+        if (OperatingSystem.IsWindows() && this is ReviewProvider)
+            return new(Id,name,installed,"",null,false,"Unsupported on Windows. This adapter requires Linux Bubblewrap.",
+                [],[],docs,"","");
         var key = Key;
         ProviderInfo Result(bool? auth, bool ready, string message) =>
             new(Id, name, installed, version, auth, ready, message, Models, capabilities,

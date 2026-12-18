@@ -39,7 +39,7 @@ import { Directory } from './models';
       } @else if (directory; as dir) {
         @for (folder of dir.directories; track folder) {
           <button (click)="browse(folder)" [title]="folder">
-            <x-icon name="Folder" />{{ folder.split('/').pop() }}
+            <x-icon name="Folder" />{{ folder.replaceAll('\\\\','/').split('/').pop() }}
           </button>
         } @empty {
           <small>No subdirectories</small>

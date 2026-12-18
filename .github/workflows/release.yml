@@ -1,0 +1,88 @@
+name: XenoBoard packages
+on:
+  push:
+    branches: [main, 'release-prep/**']
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            rid: linux-x64
+          - os: windows-2025
+            rid: win-x64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '26'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Linux build tools
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y squashfs-tools bubblewrap
+      - name: Windows build tools
+        if: runner.os == 'Windows'
+        run: |
+          if (!(Test-Path "C:\Program Files (x86)\NSIS\makensis.exe")) { choco install nsis -y }
+      - name: Build Angular
+        shell: bash
+        run: |
+          npm --prefix client ci --no-audit --no-fund
+          npm --prefix client run build
+          cp -R client/dist/client/browser server/wwwroot
+          npm --prefix tests ci
+          node tests/node_modules/playwright/cli.js install chromium
+      - name: Regression tests
+        if: runner.os == 'Linux'
+        run: |
+          dotnet build server -c Release
+          npm --prefix tests test
+          npm --prefix tests run browser
+      - name: Package
+        run: python packaging/build.py ${{ matrix.rid }}
+      - name: Install, launch, restart and remove
+        run: node tests/release.mjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: XenoBoard-v0.1.0-beta.1-${{ matrix.rid }}
+          path: dist/v0.1.0-beta.1/
+          if-no-files-found: error
+          compression-level: 0
+
+  draft:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: packages
+          merge-multiple: true
+      - name: Check artifacts and create a draft only
+        working-directory: packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          test "$TAG" = v0.1.0-beta.1
+          cat SHA256SUMS-*.txt > SHA256SUMS.txt
+          sha256sum --check SHA256SUMS.txt
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --draft --prerelease --title "XenoBoard $TAG" --generate-notes XenoBoard-* SHA256SUMS.txt
