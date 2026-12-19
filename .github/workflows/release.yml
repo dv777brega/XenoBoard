@@ -9,7 +9,38 @@ on:
 permissions:
   contents: read
 jobs:
+  source:
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      run: ${{ steps.verified.outputs.run }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: verified
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref_type == 'tag')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(python3 -c "import xml.etree.ElementTree as ET; print(ET.parse('server/XenoBoard.csproj').findtext('.//Version'))")
+          api="repos/$GITHUB_REPOSITORY/actions"
+          result=$(gh api -X GET "$api/workflows/release.yml/runs" -f branch="release-prep/v$version" -f event=push -f status=success -f per_page=1)
+          commit=$(jq -r '.workflow_runs[0].head_sha // empty' <<< "$result")
+          run=$(jq -r '.workflow_runs[0].id // empty' <<< "$result")
+          if [[ -n "$commit" ]] && git merge-base --is-ancestor "$commit" HEAD && git diff --quiet "$commit" HEAD -- . ':!.github/workflows/release.yml'; then
+            names=$(gh api "$api/runs/$run/artifacts" --jq '[.artifacts[] | select(.expired == false) | .name] | sort | join(" ")')
+            if [[ "$names" == "XenoBoard-v$version-linux-x64 XenoBoard-v$version-win-x64" ]]; then
+              echo "run=$run" >> "$GITHUB_OUTPUT"
+            fi
+          fi
+
   build:
+    needs: source
+    if: needs.source.outputs.run == ''
     strategy:
       fail-fast: false
       matrix:
@@ -66,14 +97,17 @@ jobs:
           compression-level: 0
 
   draft:
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: build
+    if: always() && startsWith(github.ref, 'refs/tags/v') && needs.source.result == 'success' && (needs.build.result == 'success' || needs.source.outputs.run != '')
+    needs: [source, build]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
+      actions: read
     steps:
       - uses: actions/download-artifact@v4
         with:
+          github-token: ${{ github.token }}
+          run-id: ${{ needs.source.outputs.run || github.run_id }}
           path: packages
           merge-multiple: true
       - name: Check artifacts and create a draft only
