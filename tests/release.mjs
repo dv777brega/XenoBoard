@@ -1,7 +1,7 @@
 // Smoke-test both packaged launchers with disposable data and no provider calls.
 import assert from 'node:assert/strict'
 import {spawn, execFileSync} from 'node:child_process'
-import {existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync} from 'node:fs'
+import {chmodSync,copyFileSync,existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join,resolve} from 'node:path'
 import {setTimeout as delay} from 'node:timers/promises'
@@ -15,10 +15,13 @@ const root=mkdtempSync(join(tmpdir(),'xb release '))
 const project=join(root,'test project')
 mkdirSync(project)
 const data=join(root,'data')
+const fixture=join(root,win?'fixture.exe':'fixture')
+copyFileSync(process.execPath,fixture)
+if(!win)chmodSync(fixture,0o700)
 const port=process.env.XENO_TEST_PORT||'15881'
 const url='http://localhost:'+port
 const env={...process.env,XENO_PORT:port,XENO_DATA_DIR:data,XENO_WORKSPACE:project,XENO_OLLAMA_PORT:'1',
-  XENO_CODEX:process.execPath,XENO_CLAUDE:join(root,'absent'),XENO_GEMINI:join(root,'absent'),
+  XENO_CODEX:fixture,XENO_CLAUDE:join(root,'absent'),XENO_GEMINI:join(root,'absent'),
   XENO_KIMI:join(root,'absent'),XENO_COPILOT:join(root,'absent'),XDG_DATA_HOME:join(root,'xdg'),
   APPIMAGE_EXTRACT_AND_RUN:'1'}
 if(!win)Object.assign(env,{HOME:root,DBUS_SESSION_BUS_ADDRESS:''})

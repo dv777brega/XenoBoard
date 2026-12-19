@@ -17,7 +17,7 @@ static class Desktop
     {
         bool stop=args.Contains("--stop"), open=!args.Contains("--no-browser");
         using var http=new HttpClient(new HttpClientHandler {UseProxy=false,AllowAutoRedirect=false})
-            {BaseAddress=new Uri(Address),Timeout=TimeSpan.FromSeconds(3)};
+            {BaseAddress=new Uri($"http://127.0.0.1:{Port}"),Timeout=TimeSpan.FromSeconds(3)};
         try
         {
             using var check=await http.GetAsync("/api/desktop");
@@ -44,7 +44,7 @@ static class Desktop
             return false;
         }
         catch (HttpRequestException) { if (stop) return false; }
-        catch (TaskCanceledException) { Environment.ExitCode=2; return false; }
+        catch (TaskCanceledException) { if (stop) { Environment.ExitCode=2; return false; } }
 
         if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("XENO_WORKSPACE")))
         {

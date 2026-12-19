@@ -2,9 +2,50 @@
 
 XenoBoard is a single-user development dashboard. The Angular client talks to an ASP.NET Core service on loopback. The service dispatches tasks to local provider runtimes and stores profiles, transcripts, execution settings and reported usage in SQLite. A browser tab can close without cancelling work.
 
-## Open the command center
+## Install v0.1.0-beta.1
 
-On this KDE installation, launch **XenoBoard** from the desktop or application menu. The launcher starts the user service if needed and opens [Mission control](http://localhost:5180) in the default browser. No terminal is needed for ordinary runs.
+This is a pre-release for 64-bit Windows and Linux on Intel or AMD processors. Packages include the Angular frontend, ASP.NET Core runtime and SQLite. You need a current browser and a provider to run tasks. Launching the app requires no Node.js, Angular CLI, .NET SDK or separate .NET runtime. Git is optional for worktrees and review.
+
+Verify the downloaded file against the matching entry in `SHA256SUMS.txt`. Use `Get-FileHash .\XenoBoard-Setup-x64.exe -Algorithm SHA256` in PowerShell or `sha256sum XenoBoard-x86_64.AppImage` on Linux. Obtain files and checksums from the trusted release page.
+
+### Windows 10 or 11 x64
+
+Run **XenoBoard-Setup-x64.exe** to install for your account and create Desktop and Start menu shortcuts. Remove it through Settings → Apps. For portable use, extract **XenoBoard-Portable-win-x64.zip** into a fresh directory and run **XenoBoard.exe** there. Keep the DLLs and wwwroot folder alongside it. The portable build uses the same per-user data as the installer.
+
+**Unsigned beta.** Windows SmartScreen may warn about an unknown publisher. Verify the source and checksum before deciding whether to run it. Follow your organization's security policy. No administrator rights are required for XenoBoard.
+
+### Linux x86-64
+
+Target a maintained glibc desktop distribution such as Ubuntu 24.04, Fedora, Arch or CachyOS with Bash, xdg-utils, ICU, OpenSSL, zlib, libstdc++ and a browser. Desktop packaging is tested separately from provider sandboxes. Distribution security policies may restrict user namespaces or FUSE.
+
+```sh
+chmod +x XenoBoard-x86_64.AppImage
+./XenoBoard-x86_64.AppImage
+```
+
+Without FUSE use `APPIMAGE_EXTRACT_AND_RUN=1 ./XenoBoard-x86_64.AppImage`, or extract the archive and run the launcher.
+
+```sh
+tar -xzf XenoBoard-linux-x64.tar.gz
+./XenoBoard/XenoBoard
+```
+
+For KDE or GNOME, put the application in its permanent location and run the same launcher with `--integrate`. Use `--remove-menu` before moving or removing it. Desktop entries and icons use the XDG data directory. Delete the archive installation folder or AppImage to uninstall.
+
+### First launch and upgrades
+
+The launcher starts a loopback server and opens [XenoBoard](http://localhost:5180). The welcome wizard guides installation, authentication and verification. Approving a displayed command opens WinGet or npm in a terminal when supported. Otherwise use the linked official instructions. Restart after PATH changes. Choose **Providers → Connect** to return to setup. Supply your own account, subscription or local model. No provider, key, saved profile database or transcript is bundled.
+
+Closing the browser leaves the server running. Finish or cancel jobs and select **Quit XenoBoard** in the header, or run the launcher with `--stop`. Use `--no-browser` for manual browser startup. Stop any older development service before launching the packaged app. Back up the data directory while stopped before upgrading. Rerun the installer or replace the extracted application files with a clean copy. Uninstalling preserves settings, history, worktrees and credentials.
+
+| User data | Default directory |
+| --- | --- |
+| Windows | `%LOCALAPPDATA%\XenoBoard` |
+| Linux | `$XDG_DATA_HOME/xenoboard` or `~/.local/share/xenoboard` |
+
+Browser preferences are local to the browser and port. The initial workspace is **XenoBoard Projects** in your home directory. Set `XENO_PORT` (1024–65535) to change the packaged server port. Use `XENO_DATA_DIR` and `XENO_WORKSPACE` for absolute path overrides.
+
+## Open the command center
 
 1. Select **Project** and browse to a trusted project, or enter an absolute path. Hidden folders can be entered by path.
 2. Select a profile in the network or choose **XENO** for automatic delegation. Use **Agents** to create or edit reusable instructions.
@@ -18,7 +59,7 @@ On this KDE installation, launch **XenoBoard** from the desktop or application m
 
 ## Connect a provider
 
-Open **Providers → Connect**. Use the official sign-in command below, or launch native login in Konsole from the wizard when available. **Test connection** refreshes installation and local authentication checks without submitting a prompt. It cannot confirm quota or model entitlements. Restart the user service if its PATH has changed.
+Open **Providers → Connect**. Use the official sign-in command below or launch native login in a supported terminal. **Test connection** refreshes installation and local authentication checks without submitting a prompt. It cannot confirm quota or model entitlements. Restart the user service if its PATH has changed.
 
 | Provider | Setup on this desktop | Scope |
 | --- | --- | --- |
@@ -29,7 +70,9 @@ Open **Providers → Connect**. Use the official sign-in command below, or launc
 | [Kimi CLI](https://moonshotai.github.io/kimi-cli/en/reference/kimi-command.html) | `uv tool install kimi-cli`, then `kimi login` | Read-only preview for the Python CLI |
 | [Ollama](https://docs.ollama.com/capabilities/tool-calling) | Start `ollama serve`, then `ollama pull qwen3:8b` and select a local model reporting tool support | Local list, read and approved file replacement tools. No shell or native session |
 
-Claude, Gemini and Copilot accept your own supported key in the wizard. The server writes keys to the desktop Secret Service through `secret-tool`. A locked or missing keyring blocks key storage. Disconnect removes only that key. Use each native CLI to manage its own login. Never enter session cookies or OAuth credentials. The Claude subscription flow stays in the unmodified CLI. Preview runtimes require Linux Bubblewrap and a home under /home. Their local login state is unknown. A headless CLI or organizational policy can still prevent execution. Model aliases are suggestions where a live catalog is unavailable. MCP access requires an operator allowlist and a per-profile grant. Skills are additional instructions.
+**Windows provider limits.** Native Codex and Claude Code executables and the local Ollama HTTP service have adapters. Live Windows inference and sandbox compatibility require verification with your provider account. Use native .exe files, including WinGet installations, or set the executable overrides below. Command scripts (.cmd, .bat and .ps1) are excluded. Gemini, Copilot and Kimi preview execution and isolated JavaScript hooks require Linux. Windows does not offer process-group pause/resume or Linux host telemetry. MCP requires compatible Claude Code and a separately approved loopback endpoint.
+
+For supported API keys use Windows Credential Manager or Linux Secret Service through `secret-tool` (libsecret-tools on Ubuntu). A locked or missing keyring blocks key storage. Disconnect removes only that key. Use each native CLI to manage its own login. Never enter session cookies or OAuth credentials. The Claude subscription flow stays in the unmodified CLI. Preview runtimes require Linux Bubblewrap and a dedicated user home. Their local login state is unknown. A headless CLI or organizational policy can still prevent execution. Model aliases are suggestions where a live catalog is unavailable. MCP access requires an operator allowlist and a per-profile grant. Skills are additional instructions.
 
 **Handoffs** send the prior public result and a bounded review patch where available to the receiving provider. Review source and destination before sharing project data. The timeline links dependent runs. Failed or cancelled predecessors block dependent work. Review a completed writable worktree with **Review changes**. Approval applies a matching text patch to a clean source checkout without committing. Changed patches, conflicting edits, sensitive files and oversized patches require fresh or manual review.
 
@@ -42,7 +85,7 @@ Claude, Gemini and Copilot accept your own supported key in the wizard. The serv
 - Use a trusted single-user machine. The API checks loopback and browser origin but has no user authentication. Local applications can access the API, including approval requests. Each write grant expires after two minutes, is single-use and is bound to the task, profile, project and execution options. A coordinator grant covers the selected roster.
 - Only run trusted projects with trusted profiles. Provider capabilities and the selected permission mode control writes. Read-only does not ensure confidentiality. A model may see workspace content and command output. Prompts, messages and terminal logs can contain sensitive data. SQLite stores them unencrypted. Protect the data directory and stop the service before backing it up.
 
-## Install or rebuild
+## Development build from source
 
 Use Linux, Node 26 with npm, .NET SDK 10, Git and a supported provider runtime. Authenticate each CLI using its official sign-in flow. The launcher checks PATH plus `~/.dotnet` and `~/.local/bin`.
 
@@ -68,7 +111,16 @@ systemctl --user stop xenoboard
 | XENO_OLLAMA_PORT | 11434 on IPv4 loopback |
 | ASPNETCORE_URLS | http://localhost:5180 |
 
-Use absolute paths for overrides. The desktop launcher targets the default port. See [architecture.md](architecture.md) for storage and recovery.
+Use absolute paths for overrides. The source launcher targets the default port. See [architecture.md](architecture.md) for storage and recovery.
+
+## Build release packages
+
+Use Python 3.11+, Node 26, .NET SDK 10 and the tools below. Run `npm --prefix client ci` and `npm --prefix client run build`, then copy the contents of `client/dist/client/browser` into a clean `server/wwwroot`. On Linux `./xenoboard build` handles this step.
+
+- Linux with squashfs-tools uses `python3 packaging/build.py linux-x64`. The script verifies the pinned AppImage runtime digest.
+- Windows with NSIS 3 uses `python packaging/build.py win-x64`.
+- Outputs and SHA-256 manifests go to `dist/v0.1.0-beta.1/`. Install the test dependencies and Chromium, then run `node tests/release.mjs` on a disposable test machine. The Windows test performs a real per-user install and uninstall.
+- GitHub Actions runs regression tests on Linux and package smoke tests on both native runners. Pushing the matching version tag creates a **draft prerelease**. Publishing requires a separate manual action.
 
 ## Verification
 
